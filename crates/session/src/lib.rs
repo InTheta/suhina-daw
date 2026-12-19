@@ -34,6 +34,7 @@ mod automation_fit;
 mod automation_range;
 pub mod backup;
 mod blank;
+mod capture;
 mod clip_ara;
 mod clip_audio;
 mod clip_color;
@@ -104,6 +105,7 @@ mod zipped;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use suhina_engine::Quantization;
 use suhina_model::{Project, TrackId};
@@ -359,6 +361,15 @@ pub struct ControlSurfaceWindow {
     pub scenes: usize,
 }
 
+/// The window's detail area, for a controller's Detail View and Clip/Device View LEDs: whether it
+/// is open and whether it shows the track's devices rather than the clip. Window state, not saved
+/// and not an undo step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ViewState {
+    pub detail_open: bool,
+    pub detail_devices: bool,
+}
+
 /// An edit that is only a device parameter's new value, which a playing engine can take
 /// without a new graph.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -394,11 +405,17 @@ impl PreparedDawproject {
 pub struct Session {
     analysis: instrument_analysis::Jobs,
     project: Project,
+    /// This open project's identity, counted from the process's first session: a reading that
+    /// must be told apart from another tab's (`project.info`), never saved.
+    identity: u64,
     source: Option<PathBuf>,
     /// Media extracted from an imported DAWproject package, which this session vouches for
     /// reading (`docs/spec/missing-files.md` › Project file boundaries).
     imported_media: Vec<PathBuf>,
     history: history::History,
+    /// Files an editing command wrote outside the project, waiting to join its undo step once
+    /// the command has passed validation and commit.
+    pending_disk_changes: Vec<history::DiskChange>,
     clipboards: clipboards::Clipboards,
     /// How long the fades of a part comped from a take are, in milliseconds (Settings ›
     /// Arrangement › Take lanes, #1078): the crossfade where it meets a part of another take.
@@ -431,10 +448,22 @@ pub struct Session {
     /// device of its chain — what controllers, mappings and agents point at. Not saved, not an
     /// undo step.
     pub(crate) selection: selection::Selection,
-    /// Window actions a command asked for (`view.detail`, `view.devices`), for the window to
-    /// run at its next frame: a surface program's buttons reach the detail area this way. Not
-    /// saved, not an undo step.
+    /// Whether the window shows the Arrangement: a surface's sequencer Play/Stop then follows
+    /// the transport, not the selected Launcher clip. Not saved, not an undo step.
+    pub(crate) arrangement_shown: bool,
+    /// The Arrangement's zoom as the window shows it: points per beat, and the selected track's
+    /// lane height in points (0 until the first frame). Not saved, not an undo step.
+    pub(crate) arrangement_zoom: (f32, f32),
+    /// The notes the MIDI inputs played since the last `clip.capture`, shared with the MIDI
+    /// layer's live input (not saved, not an undo step).
+    pub(crate) capture: Arc<capture::Capture>,
+    /// Window actions a command asked for (`view.detail`, `view.devices`, `view.clip`), for the
+    /// window to run at its next frame: a surface program's buttons reach the detail area this
+    /// way. Not saved, not an undo step.
     pub(crate) view_actions: Vec<(String, serde_json::Value)>,
+    /// What the window's detail area shows (`view.state`), for a controller's Detail View and
+    /// Clip/Device View LEDs. The window publishes it each frame; not saved, not an undo step.
+    pub(crate) view_state: ViewState,
     /// The Launcher windows control surfaces show (`surface.setWindow`), for the window to draw
     /// their outlines. Not saved, not an undo step.
     pub(crate) control_surfaces: Vec<ControlSurfaceWindow>,
@@ -473,6 +502,10 @@ const MAX_CONTROL_SURFACES: usize = 16;
 const DEVICE_FILE_OUTSIDE: &str =
     "the file is outside the project's folder and what Suhina trusts: choose it again to load it";
 
+/// The next open project's identity: starting at 1 so a missing reading is never mistaken for
+/// a real one.
+static NEXT_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl Session {
     /// A session on `project`. Its lanes, clips and scenes without an id get one, so commands can
     /// name them (ADR 0025).
@@ -482,12 +515,17 @@ impl Session {
         // A track saved without a color of its own (before tracks stored one) is given the
         // color it shows, once. Not an edit: nothing to undo.
         project.fill_track_colors();
+        // A file saved before tracks and their Launcher columns shared an order opens with the
+        // columns in track order, as the view and surface programs show them.
+        project.order_launcher_columns();
         Self {
             analysis: instrument_analysis::Jobs::default(),
             project,
+            identity: NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             source: None,
             imported_media: Vec::new(),
             history: history::History::default(),
+            pending_disk_changes: Vec::new(),
             clipboards: clipboards::Clipboards::default(),
             take_crossfade_ms: Project::COMP_CROSSFADE_MS,
             one_new_track_color: false,
@@ -502,7 +540,11 @@ impl Session {
             live: live_input::LiveInput::default(),
             take_solo: None,
             selection: selection::Selection::default(),
+            arrangement_shown: false,
+            arrangement_zoom: (0.0, 0.0),
+            capture: Arc::new(capture::Capture::default()),
             view_actions: Vec::new(),
+            view_state: ViewState::default(),
             control_surfaces: Vec::new(),
             default_input: suhina_model::InputChannels::None,
             defaulted: Vec::new(),
@@ -531,6 +573,7 @@ impl Session {
         let keyed = |path: &str| std::path::Path::new(path).is_absolute() || path.starts_with("builtin:");
         self.device_files.notes.retain(|path, _| keyed(path));
         self.device_files.assets.entries.retain(|path, _| keyed(path.as_ref()));
+        crate::devices::sync_parameter_maps(self);
     }
 
     /// The library's root, when it was set ([`Session::set_library_base`]).
@@ -538,9 +581,25 @@ impl Session {
         self.library_base.as_deref()
     }
 
+    /// Stages a library-file change for an editing command; [`Session::execute`] writes it only
+    /// after the project edit passes validation, and attaches it to the undo step.
+    pub(crate) fn stage_disk_change(&mut self, change: history::DiskChange) {
+        self.pending_disk_changes.push(change);
+    }
+
     /// Takes the window actions a command asked for, for the window to run this frame.
     pub fn take_view_actions(&mut self) -> Vec<(String, serde_json::Value)> {
         std::mem::take(&mut self.view_actions)
+    }
+
+    /// What the window's detail area shows, for a controller's view LEDs.
+    pub fn view_state(&self) -> ViewState {
+        self.view_state
+    }
+
+    /// Publishes the window's detail area for a controller's view LEDs. Not an edit.
+    pub fn set_view_state(&mut self, state: ViewState) {
+        self.view_state = state;
     }
 
     /// Sets or moves the Launcher window a control surface shows, by its id. At most
@@ -1102,6 +1161,19 @@ impl Session {
         self.selection.device_path(&self.project)
     }
 
+    /// The selected clip and its track, when one is: what the piano roll and a surface's
+    /// sequencer edit. `None` when nothing is selected, the clip is gone, or it moved to
+    /// another track.
+    pub fn selected_clip(&self) -> Option<(suhina_model::TrackId, suhina_model::ClipId)> {
+        self.selection.clip(&self.project)
+    }
+
+    /// The selected Launcher slot and its track, filled or empty: where a surface's sequencer
+    /// creates a clip when the slot has none.
+    pub fn selected_slot(&self) -> Option<(suhina_model::TrackId, usize)> {
+        self.selection.slot(&self.project).map(|(track, scene, _)| (track, scene))
+    }
+
     /// Arms `track` or disarms it; `exclusive` also disarms every other track. The playing
     /// engine hears it from its next block.
     pub(crate) fn set_armed(&mut self, track: suhina_model::TrackId, armed: bool, exclusive: bool) {
@@ -1117,6 +1189,22 @@ impl Session {
     /// The sending end of the playing engine's live-note queue, the first time it is asked for.
     pub(crate) fn take_live_input(&mut self) -> Option<suhina_engine::LiveSender> {
         self.sync.player.as_mut().and_then(Player::take_live_input)
+    }
+
+    /// The notes the MIDI inputs played since the last `clip.capture`, for the MIDI layer to fill.
+    pub(crate) fn capture_sink(&self) -> Arc<capture::Capture> {
+        Arc::clone(&self.capture)
+    }
+
+    /// Tells the session whether the window shows the Arrangement, so a surface program's
+    /// sequencer Play/Stop can follow the transport there instead of the selected clip.
+    pub fn set_arrangement_shown(&mut self, shown: bool) {
+        self.arrangement_shown = shown;
+    }
+
+    /// Tells the session the Arrangement's zoom, for a surface's Transport screens.
+    pub fn set_arrangement_zoom(&mut self, horizontal: f32, vertical: f32) {
+        self.arrangement_zoom = (horizontal, vertical);
     }
 
     /// The reading end of the playing engine's MIDI output queue, the first time it is asked
@@ -1912,6 +2000,17 @@ impl Session {
         !self.history.redo.is_empty()
     }
 
+    /// The library file the next undo would change, if any. Agents use this to keep the user's
+    /// library files out of their reach, since those steps are refused to them.
+    pub fn undo_disk_file(&self) -> Option<&Path> {
+        self.history.undo.last()?.disk.first().map(|change| change.path.as_path())
+    }
+
+    /// The library file the next redo would change, if any.
+    pub fn redo_disk_file(&self) -> Option<&Path> {
+        self.history.redo.last()?.disk.first().map(|change| change.path.as_path())
+    }
+
     /// How many steps an undo can go back now, and how many undo steps were ever made: with both,
     /// the window keeps a step of its own beside each of the session's, to bring back with an
     /// undo what a step changed in the view (a range moved onto its copy, #1322). At
@@ -2359,33 +2458,47 @@ impl Session {
     }
 
     fn push_undo(&mut self, before: Project) {
+        self.push_undo_with_disk(before, Vec::new());
+    }
+
+    fn push_undo_with_disk(&mut self, before: Project, disk: Vec<history::DiskChange>) {
         self.history.gesture = None;
         if self.history.undo.len() >= MAX_UNDO {
             self.history.undo.remove(0);
         }
-        self.history.undo.push(before);
+        self.history.undo.push(history::Step { project: before, disk });
         self.history.redo.clear();
         self.history.made = self.history.made.wrapping_add(1);
     }
 
-    fn undo(&mut self) -> bool {
-        let Some(previous) = self.history.undo.pop() else { return false };
-        let undone = std::mem::replace(&mut self.project, previous);
+    fn undo(&mut self) -> Result<bool, CommandError> {
+        let Some(previous) = self.history.undo.pop() else { return Ok(false) };
+        if let Err(error) = history::apply_disk_changes(&previous.disk, false) {
+            self.history.undo.push(previous);
+            return Err(CommandError::new(error));
+        }
+        let history::Step { project: previous_project, disk } = previous;
+        let undone = std::mem::replace(&mut self.project, previous_project);
         self.keep_counter(&undone);
         self.keep_view(&undone);
-        self.history.redo.push(undone);
+        self.history.redo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
-        true
+        Ok(true)
     }
 
-    fn redo(&mut self) -> bool {
-        let Some(next) = self.history.redo.pop() else { return false };
-        let undone = std::mem::replace(&mut self.project, next);
+    fn redo(&mut self) -> Result<bool, CommandError> {
+        let Some(next) = self.history.redo.pop() else { return Ok(false) };
+        if let Err(error) = history::apply_disk_changes(&next.disk, true) {
+            self.history.redo.push(next);
+            return Err(CommandError::new(error));
+        }
+        let history::Step { project: next_project, disk } = next;
+        let undone = std::mem::replace(&mut self.project, next_project);
         self.keep_counter(&undone);
         self.keep_view(&undone);
-        self.history.undo.push(undone);
+        self.history.undo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
-        true
+        Ok(true)
     }
 
     /// Keeps the id counter of the project an undo or redo stepped away from: an id handed out

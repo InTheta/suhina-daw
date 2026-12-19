@@ -48,7 +48,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 26;
+pub const VERSION: u64 = 27;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -385,7 +385,7 @@ fn project_value(p: &Project) -> Value {
     if !p.lane_layouts.is_empty() {
         out.insert("lane_layouts".into(), p.lane_layouts.iter().map(lane_layout_value).collect());
     }
-    // From version 26; left out while every device's panel shows its first page.
+    // From version 27; left out while every device's panel shows its first page.
     if !p.panel_pages.is_empty() {
         let pages: Vec<Value> =
             p.panel_pages.iter().map(|page| json!({ "device": page.device.0, "page": page.page })).collect();
@@ -1569,7 +1569,7 @@ fn read_lane_ref(value: &Value, at: &str) -> Result<LaneRef, ProjectFileError> {
     Ok(LaneRef { device: optional_whole(o, "device", at)?.map(DeviceId), param: text(o, "param", at)? })
 }
 
-/// The project's `panel_pages` (version 26 on): `{device, page}` each, a page from 1 to 15, a
+/// The project's `panel_pages` (version 27 on): `{device, page}` each, a page from 1 to 15, a
 /// device once.
 fn read_panel_pages(p: &Obj) -> Result<Vec<PanelPage>, ProjectFileError> {
     let listed = list(p, "panel_pages", "project")?;
