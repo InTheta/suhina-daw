@@ -788,12 +788,14 @@ fn draw_recovery(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentChoice {
     Allow,
+    Session,
+    Always,
     Deny,
 }
 
 /// Asks whether to let `client`, an agent that has just connected, work on the open projects,
 /// over `area`.
-pub fn show_agent(ui: &Ui, area: Rect, client: &str) -> Option<AgentChoice> {
+pub fn show_agent(ui: &Ui, area: Rect, client: &str, verified: bool) -> Option<AgentChoice> {
     let style_class = dialog::enter("agent");
     crate::kit::floating::area(ui.ctx(), Id::unique("agent-prompt"), crate::kit::floating::Kind::Own)
         .order(egui::Order::Foreground)
@@ -803,20 +805,30 @@ pub fn show_agent(ui: &Ui, area: Rect, client: &str) -> Option<AgentChoice> {
             let mut styled_ui = style_class.ui(ui);
             let ui = &mut *styled_ui;
             ui.set_min_size(area.size());
-            draw_agent(ui, &style_class, area, client)
+            draw_agent(ui, &style_class, area, client, verified)
         })
         .inner
 }
 
-fn draw_agent(ui: &mut Ui, dialog: &crate::kit::element::Entered, area: Rect, client: &str) -> Option<AgentChoice> {
+fn draw_agent(
+    ui: &mut Ui,
+    dialog: &crate::kit::element::Entered,
+    area: Rect,
+    client: &str,
+    verified: bool,
+) -> Option<AgentChoice> {
     let mut closed: Option<AgentChoice> = None;
-    let size = Vec2::new(RECOVERY_WIDTH, 3.0 * LINE + PAD + dialog::BUTTON_HEIGHT);
+    let size = Vec2::new(if verified { 580.0 } else { RECOVERY_WIDTH }, 3.0 * LINE + PAD + dialog::BUTTON_HEIGHT);
     let panel = panel(ui, dialog, area, size, "An agent wants to connect", &mut closed);
     let painter = ui.painter_at(area);
     let lines = [
         format!("{client} wants to work on your open projects."),
         "You see every change it makes and can undo it; it cannot close tabs or change settings.".to_string(),
-        "The name is what the agent says it is.".to_string(),
+        if verified {
+            "Windows verified Codex. Session access ends when you close the app.".to_string()
+        } else {
+            "Unverified client. Only allow this connection if you started it.".to_string()
+        },
     ];
     let (first, rest) = (name_ink(), hint_ink());
     for (n, line) in lines.iter().enumerate() {
@@ -826,12 +838,19 @@ fn draw_agent(ui: &mut Ui, dialog: &crate::kit::element::Entered, area: Rect, cl
         widgets::text_in(&painter, text, Align2::LEFT_CENTER, line, theme::ui_font(theme::TEXT), color);
     }
     let (deny, allow) = (format!("Deny {client}"), format!("Allow {client}"));
-    let clicked = dialog::actions(
-        ui,
-        &painter,
-        panel,
-        &[dialog::Action::new("Deny", &deny), dialog::Action::new("Allow", &allow)],
-    );
+    let mut actions =
+        vec![dialog::Action::new("Deny", &deny).wide(70.0), dialog::Action::new("Allow once", &allow).wide(105.0)];
+    if verified {
+        actions.push(dialog::Action::new("Allow for this session", "Allow for this session").wide(162.0));
+        actions.push(dialog::Action::new("Always allow Codex", "Always allow Codex").wide(162.0));
+    }
+    let clicked = dialog::actions(ui, &painter, panel, &actions);
+    if verified && clicked == Some(2) {
+        return Some(AgentChoice::Session);
+    }
+    if verified && clicked == Some(3) {
+        return Some(AgentChoice::Always);
+    }
     if clicked == Some(1) {
         return Some(AgentChoice::Allow);
     }

@@ -1320,6 +1320,14 @@ pub(crate) static ROWS: &[Entry] = &[
     ),
     row(
         Page::Agents,
+        "Agents",
+        "Always allow Codex",
+        "Skip prompts for the verified Windows Codex app. Turn off to ask again on new connections.",
+        &["trust_local_codex"],
+        |cx, r| cx.on_off(r, |s| &mut s.trust_local_codex),
+    ),
+    row(
+        Page::Agents,
         "MCP write permissions",
         "Project folder for agents",
         "An AI agent can save files in the open project's folder and the folders inside it",

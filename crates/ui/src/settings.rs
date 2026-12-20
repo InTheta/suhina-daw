@@ -604,6 +604,8 @@ pub struct Settings {
     /// Agents may connect over MCP and work on the open projects (ADR 0028); off until the person
     /// turns it on.
     pub agents: bool,
+    /// Remember consent only for an OS-verified Codex MCP connection.
+    pub trust_local_codex: bool,
     /// Attached agents may write within the project folder, including subfolders.
     pub mcp_project_folder: bool,
     /// Additional write folders granted by the person, including subfolders.
@@ -689,6 +691,7 @@ impl Default for Settings {
             freeze_space: FreezeSpace::default(),
             freeze_space_custom: 20,
             agents: false,
+            trust_local_codex: false,
             mcp_project_folder: true,
             mcp_write_folders: Vec::new(),
             auto_arm: false,

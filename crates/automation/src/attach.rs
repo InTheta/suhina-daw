@@ -56,6 +56,7 @@ enum Consent {
 
 /// One connection, as the window sees it.
 struct Connection {
+    verified_codex: bool,
     client: String,
     consent: watch::Sender<Consent>,
     end: Arc<Notify>,
@@ -295,6 +296,11 @@ impl AppEndpoints {
         (!asked.is_empty()).then(|| asked.into_iter().flatten().collect())
     }
 
+    /// Self-reported MCP names are never grounds for remembered consent.
+    pub fn verified_codex(&self, id: u64) -> bool {
+        self.shared.connections().get(&id).is_some_and(|c| c.verified_codex)
+    }
+
     /// The person's answer to [`AppEvent::Ask`]. Deny ends the connection.
     pub fn answer(&self, connection: u64, allow: bool) {
         let connections = self.shared.connections();
@@ -423,8 +429,35 @@ async fn serve_agents(key: String, mut enabled: watch::Receiver<bool>, jobs: mps
     }
 }
 
+fn agent_identity(claimed: &str, peer: Option<(String, bool)>) -> (String, bool) {
+    let clean = |s: &str| {
+        s.chars()
+            .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+            .take(43)
+            .collect::<String>()
+    };
+    let name = clean(claimed);
+    let name = name.trim();
+    match peer {
+        Some((_, true)) => ("Codex".into(), true),
+        Some((launcher, false)) if name.is_empty() => (format!("Local MCP via {}", clean(&launcher)), false),
+        Some((launcher, false)) => (format!("{} via {}", name, clean(&launcher)), false),
+        None if name.is_empty() => ("Local MCP client".into(), false),
+        None => (name.into(), false),
+    }
+}
+
+#[test]
+fn names_are_never_proof_of_identity() {
+    assert_eq!(agent_identity("Codex", None), ("Codex".into(), false));
+    assert!(!agent_identity("Codex", Some(("python.exe".into(), false))).1);
+    assert_eq!(agent_identity("\n\u{202e}", None), ("Local MCP client".into(), false));
+    assert_eq!(agent_identity("", Some(("codex.exe".into(), true))), ("Codex".into(), true));
+}
+
 /// One agent's connection: MCP over `stream`, its tool calls waiting for the person's answer.
 async fn serve_agent(id: u64, stream: Box<dyn Stream>, jobs: mpsc::Sender<Job>, shared: Arc<Shared>) {
+    let peer = stream.as_ref().agent_peer();
     let (consent_tx, consent) = watch::channel(Consent::Waiting);
     let end = Arc::new(Notify::new());
     let host = AppHost { jobs, wake: Arc::clone(&shared.wake), consent };
@@ -436,14 +469,11 @@ async fn serve_agent(id: u64, stream: Box<dyn Stream>, jobs: mpsc::Sender<Job>, 
         },
         () = end.notified() => return,
     };
-    let client = running
-        .peer()
-        .peer_info()
-        .map(|info| info.client_info.name.trim().to_string())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "An unnamed agent".to_string());
-    let client: String = client.chars().filter(|c| !c.is_control()).take(80).collect();
-    shared.connections().insert(id, Connection { client: client.clone(), consent: consent_tx, end: Arc::clone(&end) });
+    let claimed = running.peer().peer_info().map(|info| info.client_info.name.trim().to_string()).unwrap_or_default();
+    let (client, verified_codex) = agent_identity(&claimed, peer);
+    shared
+        .connections()
+        .insert(id, Connection { verified_codex, client: client.clone(), consent: consent_tx, end: Arc::clone(&end) });
     shared.tell(AppEvent::Ask { connection: id, client });
     tokio::select! {
         _ = running.waiting() => {}

@@ -48,6 +48,9 @@ mod events;
 mod keyboard;
 mod region;
 mod shm;
+
+#[cfg(windows)]
+pub mod agent_peer;
 mod source;
 mod sweep;
 

@@ -877,7 +877,8 @@ pub struct App {
     switch_hover: Option<(View, f64)>,
     /// Agents (ADR 0028): connections waiting for the person's answer, the answers for the app,
     /// the agents let in, and those the person disconnected, for the app.
-    agent_asks: Vec<(u64, String)>,
+    agent_asks: Vec<(u64, String, bool)>,
+    codex_session: bool,
     agent_answers: Vec<(u64, bool)>,
     agents: Vec<(u64, String)>,
     agent_disconnects: Vec<u64>,
@@ -1079,6 +1080,7 @@ impl App {
             open_gesture: None,
             switch_hover: None,
             agent_asks: Vec::new(),
+            codex_session: false,
             agent_answers: Vec::new(),
             agents: Vec::new(),
             agent_disconnects: Vec::new(),
@@ -1089,12 +1091,21 @@ impl App {
     /// work on the open projects (ADR 0028); the answer comes back from
     /// [`App::take_agent_answers`].
     pub fn ask_agent(&mut self, connection: u64, client: String) {
-        self.agent_asks.push((connection, client));
+        self.agent_asks.push((connection, client, false));
+    }
+
+    /// Only the native endpoint can attest to this connection's identity.
+    pub fn ask_verified_codex(&mut self, connection: u64) {
+        if self.settings.trust_local_codex || self.codex_session {
+            self.agent_answers.push((connection, true));
+        } else {
+            self.agent_asks.push((connection, "Codex".into(), true));
+        }
     }
 
     /// A connection ended: its question, if still open, goes away.
     pub fn agent_gone(&mut self, connection: u64) {
-        self.agent_asks.retain(|(c, _)| *c != connection);
+        self.agent_asks.retain(|(c, _, _)| *c != connection);
     }
 
     /// The person's answers to [`App::ask_agent`] since the last call: allowed or not.
@@ -2981,10 +2992,27 @@ impl App {
             || self.theme_import.is_some()
             || self.folder_move.is_some()
             || self.settings_open;
-        if !other_dialog && let Some((connection, client)) = self.agent_asks.first().cloned() {
-            match project_dialog::show_agent(ui, window, &client) {
-                Some(AgentChoice::Allow) => {
+        if !self.settings.agents {
+            self.codex_session = false;
+        }
+        if !other_dialog && let Some((connection, client, verified)) = self.agent_asks.first().cloned() {
+            match project_dialog::show_agent(ui, window, &client, verified) {
+                Some(scope @ (AgentChoice::Allow | AgentChoice::Session | AgentChoice::Always)) => {
                     self.agent_asks.remove(0);
+                    if verified && scope != AgentChoice::Allow {
+                        self.codex_session = scope == AgentChoice::Session;
+                        if scope == AgentChoice::Always {
+                            self.settings.trust_local_codex = true;
+                            self.settings_changed = true;
+                        }
+                        // Other verified clients may already be waiting for the same grant.
+                        self.agent_asks.retain(|(id, _, trusted)| {
+                            if *trusted {
+                                self.agent_answers.push((*id, true));
+                            }
+                            !*trusted
+                        });
+                    }
                     self.agent_answers.push((connection, true));
                     self.status = Status::Done(format!("{client} may work on the open projects"));
                 }

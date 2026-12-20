@@ -9,6 +9,7 @@ covers:
   - crates/ui/src/arrangement/arrangement_view/elapsed.rs
   - devices/dub-roll/src/lib.rs
   - devices/dub-roll/panel.json
+  - crates/ipc/src/agent_peer.rs
 ---
 # Pressure mix review in Suhina
 
@@ -68,3 +69,19 @@ auto, cycle, drive, echo, feedback and mix. Division and cycle choices start at
 zero. For a rising roll, automate division from 1 to 2 to 3, briefly enable triplet,
 then release hold on the downbeat. Use the same processing after a slicer or on a
 sample track. No separate MIDI trigger or third-party instrument is required.
+
+## Local agent prompts on Windows
+
+The direct Codex desktop MCP connection can be allowed once, for this running
+session, or on future launches. The app checks the Windows named-pipe peer,
+the CLI next to the running app, and its live parent’s package family, image
+and start time. Client-provided names are display text only. A script,
+a different executable or a failed identity check only gets one-off approval.
+This assumes a trusted local installation and OS account. It does not protect
+against replacement of the CLI or manipulation of local processes.
+
+Session or persistent consent covers other waiting connections with the same
+verified identity. Clear **Always allow Codex** in the Agents settings to
+prompt again for future connections. Disconnect a current connection in
+the control bar. Turning off agent access ends current connections and clears
+session approval. File write permissions still apply independently.

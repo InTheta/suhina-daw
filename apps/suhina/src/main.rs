@@ -721,7 +721,13 @@ impl Window {
         let opens = agents.take_opens();
         for event in agents.take_events() {
             match event {
-                suhina_automation::AppEvent::Ask { connection, client } => self.app.ask_agent(connection, client),
+                suhina_automation::AppEvent::Ask { connection, client } => {
+                    if agents.verified_codex(connection) {
+                        self.app.ask_verified_codex(connection);
+                    } else {
+                        self.app.ask_agent(connection, client);
+                    }
+                }
                 suhina_automation::AppEvent::Gone { connection } => self.app.agent_gone(connection),
             }
         }

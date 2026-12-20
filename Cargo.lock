@@ -6316,6 +6316,7 @@ dependencies = [
  "serde",
  "serde_json",
  "suhina-engine",
+ "suhina-ipc",
  "suhina-library",
  "suhina-media",
  "suhina-session",

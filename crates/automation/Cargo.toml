@@ -18,5 +18,8 @@ schemars = "1"  # MIT
 rmcp = { version = "3.5", default-features = false, features = ["server", "macros", "transport-io"] }  # Apache-2.0
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "sync", "time"] }  # MIT
 
+[target.'cfg(windows)'.dependencies]
+suhina-ipc.workspace = true
+
 [lints]
 workspace = true

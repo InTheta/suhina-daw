@@ -24,8 +24,21 @@ pub enum Endpoint {
 }
 
 /// A stream to or from an endpoint.
-pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Stream for T {}
+pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin + 'static {
+    /// OS identity of a local client, when available.
+    fn agent_peer(&self) -> Option<(String, bool)>;
+}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Stream for T {
+    fn agent_peer(&self) -> Option<(String, bool)> {
+        #[cfg(windows)]
+        if let Some(pipe) =
+            (self as &dyn std::any::Any).downcast_ref::<tokio::net::windows::named_pipe::NamedPipeServer>()
+        {
+            return suhina_ipc::agent_peer::identify(pipe);
+        }
+        None
+    }
+}
 
 /// The key of the build in `folder`: a hash of its canonical path (lower-cased on Windows,
 /// where case does not tell folders apart), as 16 hex digits.
