@@ -4404,6 +4404,22 @@ impl App {
             let inner = main_style.paint(ui.painter(), inner).content;
             // A clip whose drag or held press the view switch carried becomes the carry first,
             // so the probe below reads it on the switch's first frame.
+            // A native plug-in editor may float directly over a lane. Hand the drag to
+            // Windows before the arrangement can commit a move behind that window.
+            if self.shown == View::Arrangement
+                && let Some((track, clip)) = self.arrangement.dragged_clip()
+                && ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())
+                && suhina_plugins::over_break_lab()
+            {
+                self.arrangement.cancel_clip_drag();
+                ui.ctx().stop_dragging();
+                if let Some(session) = self.session() {
+                    match session.clip_drag_file(track, clip) {
+                        Ok(file) => self.drag_out = Some(vec![file]),
+                        Err(e) => self.status = Status::Error(e.message().to_owned()),
+                    }
+                }
+            }
             self.begin_clip_carry(ui.ctx());
             // A drag from the browser, or files from the system: the views say what is under the
             // pointer.

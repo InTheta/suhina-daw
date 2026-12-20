@@ -18,3 +18,11 @@ The UI also ends B when the side panel closes. Apply uses track.setMixerValues a
 Four temporary pins retain relative trims and their comments in the current panel report only.
 This is direct monitoring without a compensating master gain. The external review server
 still exposes only current_mix. It cannot execute preview or apply commands.
+
+## Arrangement audio into Break Lab on Windows
+
+Open the floating Break Lab editor and drag an audio clip by its title onto the waveform.
+The editor accepts 0.05 to 20 seconds. Split longer clips first. The transfer renders
+the grabbed clip with its current offset, looping, gain, warp and fades before track effects.
+Pressure cancels the lane move and starts a Windows file copy drag. WAVs are kept
+in Break Lab Transfers next to the project, or in the temporary folder for an unsaved set.

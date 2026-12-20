@@ -325,37 +325,7 @@ fn render_audio(
         .map(|f| f.join(CONSOLIDATED_FOLDER))
         .ok_or("save the project first: consolidated audio is written to a folder next to the project file")?;
     let p = &session.project;
-    let rate = clips
-        .iter()
-        .filter_map(|c| p.content(c.content))
-        .flat_map(|c| &c.lanes)
-        .filter_map(|l| match &l.data {
-            LaneData::Audio(region) => session.audio().files.get(region.pool_key().as_ref()).map(|d| d.sample_rate),
-            LaneData::Notes(_) => None,
-        })
-        .max()
-        .unwrap_or(DEFAULT_RATE);
-    // The clips as they are, moved so the earliest starts at 0: a clip reaching into the range
-    // plays into it exactly as it did, warped clips with their stretchers already running.
-    let shift = clips.iter().map(|c| c.start).fold(start, f64::min);
-    let mut alone = p.clone();
-    if let Some(lane) = alone.arrangement.lanes.iter_mut().find(|l| l.track == Some(track)) {
-        lane.clips = clips.iter().map(|c| Clip { start: c.start - shift, ..c.clone() }).collect();
-    }
-    let frames_per_beat = 60.0 / p.transport.tempo_bpm * f64::from(rate);
-    if !(frames_per_beat.is_finite() && frames_per_beat > 0.0) {
-        return Err("the project's tempo is not usable".into());
-    }
-    let skip = ((start - shift) * frames_per_beat).round();
-    let frames = ((end - shift) * frames_per_beat).round();
-    let limit = 60.0 * 60.0 * f64::from(rate);
-    if frames > limit {
-        return Err("the range is too long to render: at most an hour of audio, counted from the earliest clip".into());
-    }
-    let (skip, frames) = (skip as usize, frames as usize);
-    let rendered = suhina_engine::render_track(&alone, session.audio(), track, rate, frames)
-        .map_err(|e| format!("could not render the range: {e}"))?;
-    let samples = rendered.get(skip.saturating_mul(2)..).unwrap_or_default().to_vec();
+    let (rate, samples) = range_samples(session, track, clips, start, end)?;
     std::fs::create_dir_all(&folder).map_err(|e| format!("could not make {}: {e}", folder.display()))?;
     let base = sanitized(&track_name(p, track));
     let bar = start / bar_beats(p) + 1.0;
@@ -389,6 +359,99 @@ pub(crate) fn sanitized(name: &str) -> String {
         name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' }).collect();
     let clean = clean.trim();
     if clean.is_empty() { "Track".into() } else { clean.chars().take(60).collect() }
+}
+
+/// Render the dry clip range used for consolidation and plug-in transfers.
+fn range_samples(
+    session: &Session,
+    track: TrackId,
+    clips: &[Clip],
+    start: f64,
+    end: f64,
+) -> Result<(u32, Vec<f32>), CommandError> {
+    let p = &session.project;
+    let rate = clips
+        .iter()
+        .filter_map(|c| p.content(c.content))
+        .flat_map(|c| &c.lanes)
+        .filter_map(|l| match &l.data {
+            LaneData::Audio(region) => session.audio().files.get(region.pool_key().as_ref()).map(|d| d.sample_rate),
+            LaneData::Notes(_) => None,
+        })
+        .max()
+        .unwrap_or(DEFAULT_RATE);
+    // The clips as they are, moved so the earliest starts at 0: a clip reaching into the range
+    // plays into it exactly as it did, warped clips with their stretchers already running.
+    let shift = clips.iter().map(|c| c.start).fold(start, f64::min);
+    let mut alone = p.clone();
+    if let Some(lane) = alone.arrangement.lanes.iter_mut().find(|l| l.track == Some(track)) {
+        lane.clips = clips.iter().map(|c| Clip { start: c.start - shift, ..c.clone() }).collect();
+    }
+    let frames_per_beat = 60.0 / p.transport.tempo_bpm * f64::from(rate);
+    if !(frames_per_beat.is_finite() && frames_per_beat > 0.0) {
+        return Err("the project's tempo is not usable".into());
+    }
+    let skip = ((start - shift) * frames_per_beat).round();
+    let frames = ((end - shift) * frames_per_beat).round();
+    let limit = 60.0 * 60.0 * f64::from(rate);
+    if frames > limit {
+        return Err("the range is too long to render: at most an hour of audio, counted from the earliest clip".into());
+    }
+    let (skip, frames) = (skip as usize, frames as usize);
+    let rendered = suhina_engine::render_track(&alone, session.audio(), track, rate, frames)
+        .map_err(|e| format!("could not render the range: {e}"))?;
+    let samples = rendered.get(skip.saturating_mul(2)..).unwrap_or_default().to_vec();
+    Ok((rate, samples))
+}
+
+impl Session {
+    /// Copy only the grabbed audio clip, with its offset, warping, loops and fades.
+    /// Never modify the arrangement, add an undo step or include a neighboring clip.
+    pub fn clip_drag_file(&self, track: TrackId, id: suhina_model::ClipId) -> Result<PathBuf, CommandError> {
+        let p = self.project();
+        let clip = p
+            .arrangement
+            .lanes
+            .iter()
+            .find(|l| l.track == Some(track))
+            .and_then(|l| l.clips.iter().find(|c| c.id == id))
+            .ok_or("Clip no longer available")?;
+        let content = p.content(clip.content).ok_or("Missing clip content")?;
+        let audio = content
+            .lanes
+            .iter()
+            .find_map(|l| match &l.data {
+                LaneData::Audio(a) => Some(a),
+                LaneData::Notes(_) => None,
+            })
+            .ok_or("Drag an audio clip into Break Lab")?;
+        if !self.audio().files.contains_key(audio.pool_key().as_ref()) {
+            return Err("Missing clip audio".into());
+        }
+        let seconds = 60.0 * clip.length / p.transport.tempo_bpm;
+        if !(0.05..=20.0).contains(&seconds) {
+            return Err("Break Lab accepts 0.05–20 seconds. Split the clip first, then drag the section.".into());
+        }
+        let mut single = clip.clone();
+        single.enabled = true;
+        let (rate, samples) = range_samples(self, track, &[single], clip.start, clip.start + clip.length)?;
+        let folder = self
+            .source()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Break Lab Transfers");
+        std::fs::create_dir_all(&folder).map_err(|e| format!("Could not create clip folder: {e}"))?;
+        let path = free_path(&folder, &format!("Clip {} - {} BPM", id.0, p.transport.tempo_bpm))?;
+        suhina_media::write::write_audio_file(
+            &path,
+            &samples,
+            &suhina_media::write::AudioFileSpec::float_wav(rate),
+            suhina_media::write::WriteMode::Export { overwrite: false },
+        )
+        .map_err(|e| CommandError::new(format!("Could not write clip: {e}")))?;
+        Ok(path)
+    }
 }
 
 /// `<folder>/<name>.wav`, or with " 2", " 3" … after the name when that file exists.

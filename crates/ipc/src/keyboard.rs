@@ -59,3 +59,26 @@ pub fn pointer_on_screen() -> Option<(i32, i32)> {
     #[cfg(not(windows))]
     None
 }
+
+/// Hit-test the actual editor, including a floating editor over the arrangement.
+/// The editor is a child of the sandbox host, not part of the main egui viewport.
+pub fn over_break_lab() -> bool {
+    #[cfg(windows)]
+    if let Some((x, y)) = pointer_on_screen() {
+        use windows_sys::Win32::{
+            Foundation::POINT,
+            UI::WindowsAndMessaging::{GetClassNameW, WindowFromPoint},
+        };
+        // SAFETY: a point passed by value. The opaque handle is used only by GetClassNameW.
+        let window = unsafe { WindowFromPoint(POINT { x, y }) };
+        if window.is_null() {
+            return false;
+        }
+        let mut name = [0u16; 128];
+        // SAFETY: the buffer is writable for the supplied length. A stale handle returns zero.
+        let count = unsafe { GetClassNameW(window, name.as_mut_ptr(), 128) };
+        return count > 0
+            && name.get(..count as usize).is_some_and(|s| s.iter().copied().eq("BreakLab_134C2109".encode_utf16()));
+    }
+    false
+}

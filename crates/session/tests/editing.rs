@@ -390,3 +390,20 @@ fn one_row_of_a_stack_consolidates_alone() {
         run(&mut session, "clip.consolidate", json!({ "track": 1, "start": 0.0, "end": 4.0, "clips": "x" })).is_err()
     );
 }
+
+#[test]
+fn break_lab_drag_renders_just_the_cut_and_preserves_the_source() {
+    let dir = temp_dir("break-lab-cut");
+    let file = sine(&dir, "beat.wav", 2.0, 220.0);
+    let mut session = audio_session(&dir, &[&file], 1.0);
+    run(&mut session, "clip.split", json!({"track":3,"index":0,"at":2.0})).unwrap();
+    let clip = lane_clips(&session, 3)[1].clone();
+    let before = render(&session);
+    let file = session.clip_drag_file(TrackId(3), clip.id).unwrap();
+    let audio = suhina_media::decode_file(&file).unwrap();
+    assert_eq!(audio.frames(), 3 * BEAT);
+    assert_eq!(render(&session), before);
+    assert_eq!(lane_clips(&session, 3).len(), 2);
+    assert!(session.clip_drag_file(TrackId(4), clip.id).is_err());
+    assert_ne!(file, session.clip_drag_file(TrackId(3), clip.id).unwrap());
+}
