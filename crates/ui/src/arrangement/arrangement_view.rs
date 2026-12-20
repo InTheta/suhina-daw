@@ -30,6 +30,7 @@ use crate::kit::widgets::{self, Action, Drag, VOLUME_RANGE, volume_position};
 use crate::kit::{menu, motion};
 
 mod clip;
+mod elapsed;
 pub(crate) use clip::muted_clip_gray;
 mod header;
 mod header_layout;
@@ -536,6 +537,14 @@ fn show_lanes(
     } else {
         inside
     };
+    let mut area = area;
+    let elapsed_strip = if area.height() > 180.0 && timeline.tempo.is_some() {
+        let bottom = area.bottom();
+        area.max.y -= elapsed::HEIGHT;
+        Some(Rect::from_x_y_ranges(area.x_range(), egui::Rangef::new(area.bottom(), bottom)))
+    } else {
+        None
+    };
     let painter = ui.painter_at(area);
     // The playhead's look, `playhead { color; width }`, taken before anything else in the view:
     // the style tree holds a bounded number of elements a frame (ADR 0031), and zoomed far out
@@ -634,7 +643,6 @@ fn show_lanes(
     // The drag owns horizontal navigation through its release frame. Vertical scrolling stays live.
     let ruler_zoom = matches!(state.gesture.get(), Some(Gesture::RulerZoom { .. }));
     if let Some(&Gesture::RulerZoom { origin, width, scroll }) = state.gesture.get() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         if let Some(pointer) = ui.ctx().pointer_latest_pos() {
             let factor = ((pointer.y - origin.y) * 0.012).exp();
             (state.beat_width, state.scroll.x) =
@@ -2380,6 +2388,14 @@ fn show_lanes(
         if x >= time.left() && x <= time.right() {
             painter.vline(x, time.y_range(), stroke);
         }
+    }
+    if let Some(strip) = elapsed_strip {
+        elapsed::draw(ui, strip, headers, time, &axis, timeline);
+    }
+    if (ruler_zoom || (ruler_response.hovered() && !state.gesture.is_some()))
+        && let Some(pos) = ui.ctx().pointer_latest_pos()
+    {
+        crate::detail::piano_roll::draw_magnifier(ui, pos);
     }
     // With the toolbar on, the view says when it has the focus (the tool keys act on it): a ring
     // over its contents, all round.

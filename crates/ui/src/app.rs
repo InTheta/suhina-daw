@@ -4409,6 +4409,7 @@ impl App {
             if self.shown == View::Arrangement
                 && let Some((track, clip)) = self.arrangement.dragged_clip()
                 && ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())
+                && ui.input(|i| i.viewport().inner_rect.is_some())
                 && suhina_plugins::over_break_lab()
             {
                 self.arrangement.cancel_clip_drag();

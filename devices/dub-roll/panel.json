@@ -1,0 +1,326 @@
+{
+  "ui": {
+    "size": [
+      416.0,
+      168.0
+    ],
+    "viewport_size": null,
+    "background": [
+      37,
+      36,
+      33,
+      255
+    ],
+    "assets": [],
+    "layers": [],
+    "controls": [
+      {
+        "widget": {
+          "kind": "button",
+          "label": "Hold",
+          "off_label": null,
+          "indicator": false
+        },
+        "visible_when": null,
+        "id": "hold",
+        "name": "Hold",
+        "tooltip": "Freeze the last division of incoming audio",
+        "bounds": [
+          4.0,
+          5.0,
+          100.0,
+          30.0
+        ],
+        "gesture": "toggle",
+        "x": {
+          "parameter": "hold",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "menu"
+        },
+        "visible_when": null,
+        "id": "division",
+        "name": "Loop",
+        "tooltip": "Loop duration in notes",
+        "bounds": [
+          4.0,
+          45.0,
+          100.0,
+          30.0
+        ],
+        "gesture": "menu",
+        "x": {
+          "parameter": "division",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "button",
+          "label": "Triplet",
+          "off_label": null,
+          "indicator": false
+        },
+        "visible_when": null,
+        "id": "triplet",
+        "name": "Triplet",
+        "tooltip": "Use three repeats in the space of two",
+        "bounds": [
+          4.0,
+          85.0,
+          100.0,
+          30.0
+        ],
+        "gesture": "toggle",
+        "x": {
+          "parameter": "triplet",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "menu"
+        },
+        "visible_when": null,
+        "id": "cycle",
+        "name": "Sweep",
+        "tooltip": "Cycle length of the automatic filter",
+        "bounds": [
+          4.0,
+          125.0,
+          100.0,
+          30.0
+        ],
+        "gesture": "menu",
+        "x": {
+          "parameter": "cycle",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Move",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "move",
+        "name": "Move",
+        "tooltip": "Scan up to four beats back through the held audio",
+        "bounds": [
+          110.0,
+          1.0,
+          76.0,
+          82.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "move",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Filter",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "filter",
+        "name": "Filter",
+        "tooltip": "Left for low pass, right for high pass",
+        "bounds": [
+          186.0,
+          1.0,
+          76.0,
+          82.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "filter",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Reso",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "resonance",
+        "name": "Reso",
+        "tooltip": "Add emphasis at the cutoff",
+        "bounds": [
+          262.0,
+          1.0,
+          76.0,
+          82.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "resonance",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Auto",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "auto",
+        "name": "Auto",
+        "tooltip": "Sync a two-way filter sweep to the project",
+        "bounds": [
+          338.0,
+          1.0,
+          76.0,
+          82.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "auto",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Drive",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "drive",
+        "name": "Drive",
+        "tooltip": "Round peaks before the delay",
+        "bounds": [
+          110.0,
+          83.0,
+          76.0,
+          82.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "drive",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Dub Echo",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "echo",
+        "name": "Dub Echo",
+        "tooltip": "Send the signal to a stereo dotted eighth echo",
+        "bounds": [
+          186.0,
+          83.0,
+          76.0,
+          82.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "echo",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Feedback",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "feedback",
+        "name": "Feedback",
+        "tooltip": "Regenerate the filtered repeats",
+        "bounds": [
+          262.0,
+          83.0,
+          76.0,
+          82.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "feedback",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Mix",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "mix",
+        "name": "Mix",
+        "tooltip": "Crossfade original and processed signal",
+        "bounds": [
+          338.0,
+          83.0,
+          76.0,
+          82.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "mix",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      }
+    ],
+    "hidden_parameters": []
+  }
+}

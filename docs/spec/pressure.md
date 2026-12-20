@@ -1,3 +1,15 @@
+---
+description: Pressure mix review, elapsed time, Break Lab clip transfers and Dub Roll
+read_when: Pressure, mix review, Break Lab, Dub Roll, elapsed time, loop hold, triplets
+type: spec
+status: current
+last_verified: 2026-12-20
+covers:
+  - crates/ui/src/app/pressure.rs
+  - crates/ui/src/arrangement/arrangement_view/elapsed.rs
+  - devices/dub-roll/src/lib.rs
+  - devices/dub-roll/panel.json
+---
 # Pressure mix review in Suhina
 
 Pressure opens with the full timeline width. F10 or the application bar toggles a right side panel. Closing it returns its width to the DAW.
@@ -26,3 +38,33 @@ The editor accepts 0.05 to 20 seconds. Split longer clips first. The transfer re
 the grabbed clip with its current offset, looping, gain, warp and fades before track effects.
 Pressure cancels the lane move and starts a Windows file copy drag. WAVs are kept
 in Break Lab Transfers next to the project, or in the temporary folder for an unsaved set.
+
+## Time display
+
+Hover the Arrangement bar numbers or drag vertically to show the magnifier.
+The lower clock follows the tempo map. It shows minutes and seconds, adds hours
+on longer sets and shows milliseconds at fine zoom. The readout shows the
+transport position and arrangement end, or the time under the mouse on the strip.
+The end includes markers and loop braces but excludes render tails.
+
+## Dub Roll
+
+Add the native **Dub Roll** audio effect to a vocal, drum or instrument track.
+Start playback and let the desired sound pass through it. Press **Hold** to
+repeat the most recent division. Select 1/2 through 1/64 notes and turn on
+**Triplet** for two thirds of that length. **Move** scans back through the
+captured signal at the next repeat boundary, up to four beats in eight seconds
+of stereo history. Release Hold to return to the input. History is transient.
+Playback from a seek needs the source audio before a hold to refill the buffer.
+
+Turn **Filter** left for low pass or right for high pass. **Auto** sets sweep
+depth and the second menu sets cycle length in beats or four-beat bars.
+**Drive** rounds peaks, **Dub Echo** adds a filtered stereo dotted-eighth repeat
+and **Feedback** controls its decay. **Mix** blends the effect with the source.
+
+MCP uses device.add with id dub-roll, then device.setParam and device.setAutomation.
+The parameter IDs in order are hold, division, triplet, move, filter, resonance,
+auto, cycle, drive, echo, feedback and mix. Division and cycle choices start at
+zero. For a rising roll, automate division from 1 to 2 to 3, briefly enable triplet,
+then release hold on the downbeat. Use the same processing after a slicer or on a
+sample track. No separate MIDI trigger or third-party instrument is required.

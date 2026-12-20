@@ -73,7 +73,7 @@ enum LayoutSource {
 }
 
 /// The built-in effects, instruments and MIDI effects, in the order a device browser lists them.
-pub const ENTRIES: [Entry; 19] = [
+pub const ENTRIES: [Entry; 20] = [
     Entry {
         info: &suhina_device_instrument::INFO,
         make: |rate| boxed(suhina_device_instrument::Instrument::with_rate(rate)),
@@ -216,6 +216,12 @@ pub const ENTRIES: [Entry; 19] = [
         info: &suhina_device_pitch::INFO,
         make: |rate| boxed(suhina_device_pitch::Pitch::with_rate(rate)),
         layout: LayoutSource::Json(include_str!("../../../devices/pitch/panel.json")),
+        file: None,
+    },
+    Entry {
+        info: &suhina_device_dub_roll::INFO,
+        make: |rate| boxed(suhina_device_dub_roll::DubRoll::with_rate(rate)),
+        layout: LayoutSource::Json(include_str!("../../../devices/dub-roll/panel.json")),
         file: None,
     },
 ];

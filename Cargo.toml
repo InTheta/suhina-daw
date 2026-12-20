@@ -39,6 +39,7 @@ suhina-ipc = { path = "crates/ipc" }
 suhina-plugins = { path = "crates/plugins" }
 suhina-lua-runner = { path = "crates/lua-runner" }
 suhina-device-utility = { path = "devices/utility" }
+suhina-device-dub-roll = { path = "devices/dub-roll" }
 suhina-device-auto-pan = { path = "devices/auto-pan" }
 suhina-device-dj-eq = { path = "devices/dj-eq" }
 suhina-device-eq = { path = "devices/eq" }
