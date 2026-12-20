@@ -447,6 +447,26 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "track.previewMix",
+        label: "Audition relative fader trims without changing the project. A project edit ends the audition.",
+        params: &[TRACKS, param("values", ParamType::Numbers, "Relative dB, one per track within +/-2")],
+        kind: CommandKind::TRANSPORT,
+        run: preview_mix,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "track.endPreviewMix",
+        label: "Return to the project mix without an edit",
+        params: &[],
+        kind: CommandKind::TRANSPORT,
+        run: |session, _| {
+            session.player_mut()?;
+            session.end_comparison()?;
+            Ok(json!({"preview": false}))
+        },
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "track.setMixerValues",
         label: "Set the volume, the pan or the send to one return of several tracks, each to its own value, as one undo step",
         params: &[
@@ -473,6 +493,41 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
 ];
+
+fn preview_mix(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    session.player_mut()?;
+    let pairs = channel_ids(&session.project, params)?;
+    let values = params["values"].as_array().ok_or("Expected fader changes")?;
+    if values.is_empty()
+        || pairs.len() != values.len()
+        || session.take_solo().is_some()
+        || session.is_recording()
+        || session.project.channels.iter().any(|c| c.solo)
+    {
+        return Err("Check track list, solo and recording before comparing".into());
+    }
+    let mut heard = session.project.clone();
+    let mut seen = std::collections::HashSet::new();
+    for ((track, id), value) in pairs.into_iter().zip(values) {
+        let delta = value.as_f64().filter(|v| v.abs() <= 2.0).ok_or("Trim outside +/-2 dB")?;
+        if !seen.insert(id) || heard.track(track).is_none_or(|t| t.frozen) {
+            return Err("Duplicate or frozen channel".into());
+        }
+        let channel = heard.channel_mut(id).ok_or("Missing channel")?;
+        let target = to_db(channel.volume).ok_or("Silent fader")? + delta;
+        if channel.role != ChannelRole::Regular
+            || channel.mute
+            || channel.automated(suhina_model::automation::VOLUME)
+            || !(-150.0..=6.0).contains(&target)
+        {
+            return Err("Protected or out of range channel".into());
+        }
+        channel.volume = gain_of_db(target);
+    }
+    session.player_mut()?.update(&heard)?;
+    session.sync.comparing = true;
+    Ok(json!({"preview":true}))
+}
 
 fn set_volume(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let db = Args::new(params).f64_or_neg_infinity("db")?;

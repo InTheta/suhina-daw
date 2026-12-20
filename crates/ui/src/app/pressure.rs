@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Pressure mix review. See docs/spec/pressure.md.
+use egui::{Context, Ui};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    sync::mpsc::{Receiver, channel},
+    time::{Duration, Instant},
+};
+use suhina_session::Session;
+
+fn key() -> egui::Id {
+    egui::Id::unique("pressure-open")
+}
+pub(super) fn visible(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp(key()).unwrap_or(true))
+}
+pub(super) fn toggle(ctx: &Context) {
+    let show = !visible(ctx);
+    ctx.data_mut(|d| d.insert_temp(key(), show));
+}
+struct Row {
+    id: u64,
+    name: String,
+    role: &'static str,
+    db: f64,
+    peak: f64,
+    rms: f64,
+    locked: bool,
+    delta: f64,
+}
+#[derive(Default)]
+pub(super) struct Engineer {
+    provider: usize,
+    status: Option<Value>,
+    checking: Option<Receiver<Result<Value, String>>>,
+    request: String,
+    health: Health,
+    versions: Vec<(String, Vec<f64>)>,
+    identity: Option<(Option<u32>, u64)>,
+    last: Option<Instant>,
+    frames: VecDeque<(f64, Value)>,
+    rows: Vec<Row>,
+    note: String,
+    peak: f64,
+    consent: bool,
+    waiting: Option<Receiver<Result<Value, String>>>,
+}
+#[derive(Default)]
+struct Health {
+    baseline: Option<[u64; 4]>,
+    latest: [u64; 4],
+    description: String,
+    worst: String,
+}
+impl Health {
+    fn sample(&mut self, session: &Session, running: bool) {
+        let Some(p) = session.player() else { return };
+        let Some(o) = p.output_info() else { return };
+        let (late, key, _) = p.plugin_misses();
+        self.description = format!("{} Hz   /   {} frames   /   {:.0} ms", o.sample_rate, o.engine_block, o.latency_ms);
+        let counts = [o.underruns, late, p.plugin_time().0, o.render_misses];
+        if self.baseline.is_none() || counts.iter().zip(self.latest).any(|(x, y)| *x < y) {
+            self.baseline = Some(counts);
+            self.latest = counts;
+        }
+        if running {
+            self.latest = counts;
+        }
+        self.worst = if late > 0 {
+            suhina_session::plugin_device_name(session.project(), key).unwrap_or_default()
+        } else {
+            String::new()
+        };
+    }
+    fn delta(&self) -> [u64; 4] {
+        let base = self.baseline.unwrap_or(self.latest);
+        std::array::from_fn(|i| self.latest[i].saturating_sub(base[i]))
+    }
+    fn draw(&self, ui: &mut Ui) {
+        if self.description.is_empty() {
+            return;
+        }
+        ui.small(&self.description);
+        let [under, late, busy, render] = self.delta();
+        let status = if under + late + busy + render == 0 { "Audio diagnostics" } else { "Check audio timing" };
+        ui.collapsing(status, |ui| {
+            ui.label(format!("Captured playback · {under} underruns, {render} late renders"));
+            ui.label(format!("Plug-ins · {late} late, {busy} unsent"));
+            let base = self.baseline.unwrap_or_default();
+            ui.small(format!("Before capture · {} late, {} unsent", base[1], base[2]));
+            if !self.worst.is_empty() {
+                ui.small(format!("Most late blocks overall · {}", self.worst));
+            }
+            ui.small("Output latency includes queued mix audio. These are sampled counters.");
+        });
+    }
+}
+fn role(s: &str) -> &'static str {
+    let s = s.to_lowercase();
+    for (k, words) in [
+        ("kick", "kick"),
+        ("bass", "bass sub 808 whomp"),
+        ("voice", "vocal voice spaceman hook chops"),
+        ("drums", "drum amen break clap snare hat"),
+        ("music", "keys chord music pad organ rhodes stab"),
+    ] {
+        if words.split_whitespace().any(|w| s.contains(w)) {
+            return k;
+        }
+    }
+    "other"
+}
+fn level(v: &Value) -> f64 {
+    v.as_array().into_iter().flatten().filter_map(Value::as_f64).fold(-160., f64::max)
+}
+fn protected(s: &mut Session, id: u64) -> bool {
+    let Ok(a) = s.execute("automation.list", &json!({"track":id})) else { return true };
+    a["mixer"].as_array().is_none_or(|lanes| {
+        lanes.iter().any(|l| {
+            l["param"] == "volume" && l["enabled"] == true && l["points"].as_array().is_some_and(|x| !x.is_empty())
+        })
+    })
+}
+fn review(payload: Value) -> Result<Value, String> {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let mut cmd = Command::new(std::env::var_os("PRESSURE_AI_PYTHON").ok_or("Use the Pressure One launcher for AI.")?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd
+        .arg("-I")
+        .arg(std::env::var_os("PRESSURE_AI_HELPER").ok_or("Missing AI helper")?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Could not launch reviewer")?;
+    if let Some(mut pipe) = child.stdin.take() {
+        let _ = pipe.write_all(payload.to_string().as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|_| "Reviewer stopped")?;
+    serde_json::from_slice(&out.stdout)
+        .map_err(|_| "Review failed. Check the provider installation and sign-in.".into())
+}
+const PROVIDERS: [&str; 3] = ["Codex", "Claude Code", "OpenRouter"];
+impl Engineer {
+    fn reset_capture(&mut self, key: Option<(Option<u32>, u64)>) {
+        *self = Self {
+            identity: key,
+            provider: self.provider,
+            status: self.status.take(),
+            checking: self.checking.take(),
+            ..Self::default()
+        };
+    }
+    fn providers(&mut self, ui: &mut Ui) {
+        if let Some(rx) = &self.checking {
+            match rx.try_recv() {
+                Ok(Ok(v)) => {
+                    self.status = Some(v);
+                    self.checking = None;
+                }
+                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.status = Some(json!({}));
+                    self.checking = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(Duration::from_millis(200)),
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (i, name) in PROVIDERS.iter().enumerate() {
+                if ui.add_enabled(self.waiting.is_none(), egui::Button::selectable(self.provider == i, *name)).clicked()
+                {
+                    self.provider = i;
+                    self.consent = false;
+                }
+            }
+        });
+        let name = PROVIDERS.get(self.provider).copied().unwrap_or("Codex");
+        ui.horizontal_wrapped(|ui| {
+            let msg =
+                self.status.as_ref().map(|v| v[name].as_str().unwrap_or("Unavailable")).unwrap_or("Checking sign-in…");
+            ui.small(msg);
+            if self.checking.is_none() && (self.status.is_none() || ui.small_button("Refresh").clicked()) {
+                let (tx, rx) = channel();
+                if std::thread::Builder::new()
+                    .name("pressure-status".into())
+                    .spawn(move || {
+                        let _ = tx.send(review(json!({"op":"status"})));
+                    })
+                    .is_ok()
+                {
+                    self.checking = Some(rx);
+                    ui.ctx().request_repaint_after(Duration::from_millis(200));
+                }
+            }
+        });
+    }
+
+    fn poll(&mut self, s: &mut Session) {
+        if !self.rows.is_empty() || self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(125)) {
+            return;
+        }
+        self.last = Some(Instant::now());
+        let Ok(t) = s.execute("launcher.state", &json!({})) else { return };
+        let running = t["running"] == true;
+        if self.frames.is_empty() {
+            self.health.baseline = None;
+        }
+        self.health.sample(s, running);
+        if !running {
+            return;
+        }
+        let Some(b) = t["beat"].as_f64() else { return };
+        if let Some((prev, _)) = self.frames.back() {
+            if *prev == b {
+                return;
+            }
+            if b < *prev || b - *prev > 5. {
+                self.frames.clear();
+                self.health.baseline = Some(self.health.latest);
+            }
+        }
+        if let Ok(m) = s.execute("mixer.levels", &json!({})) {
+            if self.frames.len() >= 224 {
+                self.frames.pop_front();
+            }
+            self.frames.push_back((b, m));
+        }
+    }
+    fn analyze(&mut self, s: &mut Session) {
+        let Ok(ts) = s.execute("project.tracks", &json!({})) else { return };
+        let Some(tracks) = ts.as_array() else { return };
+        let solo = tracks.iter().any(|t| t["solo"] == true);
+        self.peak = self.frames.iter().map(|(_, m)| level(&m["main"]["peak_db"])).fold(-160., f64::max);
+        for t in tracks {
+            let (Some(id), Some(db), Some(name)) = (t["id"].as_u64(), t["volume_db"].as_f64(), t["name"].as_str())
+            else {
+                continue;
+            };
+            if t["mute"] == true {
+                continue;
+            }
+            let mut values = Vec::new();
+            let mut peak: f64 = -160.;
+            for (_, m) in &self.frames {
+                if let Some(v) = m["tracks"].as_array().and_then(|a| a.iter().find(|v| v["track"] == id)) {
+                    peak = peak.max(level(&v["peak_db"]));
+                    let x = level(&v["rms_db"]);
+                    if x > -70. {
+                        values.push(x);
+                    }
+                }
+            }
+            if values.len() < 3 {
+                continue;
+            }
+            values.sort_by(f64::total_cmp);
+            let Some(&rms) = values.get(values.len() * 4 / 5) else { continue };
+            let locked = solo || t["role"] != "regular" || t["frozen"] == true || protected(s, id);
+            self.rows.push(Row { id, name: name.into(), role: role(name), db, peak, rms, locked, delta: 0. });
+        }
+        self.rows.sort_by(|a, b| b.rms.total_cmp(&a.rms));
+        let kick = self.rows.iter().find(|r| r.role == "kick").map(|r| r.rms);
+        let bass = self.rows.iter().find(|r| r.role == "bass").map(|r| r.rms);
+        let gap = bass.zip(kick).map(|(b, k)| b - k);
+        self.note = if self.rows.is_empty() {
+            "No sustained signal. Play a louder section.".into()
+        } else if solo {
+            "Solo active. Changes locked.".into()
+        } else {
+            for r in &mut self.rows {
+                if !r.locked && r.db >= -148. {
+                    r.delta = if r.peak > -0.8 {
+                        -1.5
+                    } else if r.role == "bass" && Some(r.rms) == bass && gap.is_some_and(|g| g > 2.) {
+                        -1.
+                    } else {
+                        0.
+                    };
+                }
+            }
+            gap.map_or_else(
+                || "Check peaks above −0.8 dBFS.".into(),
+                |g| format!("Bass vs kick {g:+.1} dB. Check peaks above −0.8 dBFS."),
+            )
+        };
+    }
+    fn payload(&self, provider: &str, tracks: Vec<Value>) -> Value {
+        json!({"provider":provider,"request":self.request,"sample_peak":self.peak,"tracks":tracks})
+    }
+    fn trim(&mut self) {
+        let Some((name, amount)) = self.request.trim().rsplit_once(' ') else {
+            self.note = "Use track name followed by signed dB, e.g. Sub Clean -0.5".into();
+            return;
+        };
+        let Ok(amount) = amount.parse::<f64>() else {
+            self.note = "Use a number from -2 to +2.".into();
+            return;
+        };
+        let mut found = self.rows.iter_mut().filter(|r| r.name.eq_ignore_ascii_case(name.trim()));
+        let Some(row) = found.next() else {
+            self.note = "Choose an active track by its full name.".into();
+            return;
+        };
+        if found.next().is_some()
+            || row.locked
+            || !(-2.0..=2.0).contains(&amount)
+            || !(-150.0..=6.0).contains(&(row.db + amount))
+            || amount > 0.0 && self.peak > -0.8
+        {
+            self.note = "Ambiguous, protected or unsafe trim. No change.".into();
+            return;
+        }
+        row.delta = amount;
+        self.note = format!("Staged {} {amount:+.2} dB. Review before applying.", row.name);
+    }
+    fn receive(&mut self, reply: Value) {
+        if let Some(err) = reply["error"].as_str() {
+            self.note = err.chars().take(300).collect();
+            return;
+        }
+
+        let Some(changes) = reply["changes"].as_object() else {
+            self.note = "No valid model response.".into();
+            return;
+        };
+        if changes.iter().any(|(k, v)| {
+            !self.rows.iter().any(|r| !r.locked && r.id.to_string() == *k) || !v.as_f64().is_some_and(|d| d.abs() <= 2.)
+        }) {
+            self.note = "Rejected unsafe proposal.".into();
+            return;
+        }
+        for r in &mut self.rows {
+            r.delta = changes.get(&r.id.to_string()).and_then(Value::as_f64).unwrap_or(0.).min(if self.peak > -0.8 {
+                0.
+            } else {
+                2.
+            });
+        }
+        self.note = reply["comment"].as_str().unwrap_or("Model review").chars().take(320).collect();
+    }
+    fn audition(&self, s: &mut Session, b: bool) -> Result<(), String> {
+        if !b {
+            return s.execute("track.endPreviewMix", &json!({})).map(|_| ()).map_err(|e| e.to_string());
+        }
+        if self.identity.is_some_and(|(_, rev)| rev != s.change_count()) {
+            return Err("Session changed. Measure again.".into());
+        }
+        let mut ids = Vec::new();
+        let mut values = Vec::new();
+        for r in self.rows.iter().filter(|r| r.delta != 0.) {
+            if r.locked || protected(s, r.id) {
+                return Err("Protected channel".into());
+            }
+            ids.push(r.id);
+            values.push(r.delta);
+        }
+        s.execute("track.previewMix", &json!({"tracks":ids,"values":values})).map(|_| ()).map_err(|e| e.to_string())
+    }
+    fn remember(&mut self) {
+        let trims: Vec<_> = self.rows.iter().map(|r| r.delta).collect();
+        if self.versions.iter().any(|(_, v)| *v == trims) {
+            return;
+        }
+        if self.versions.len() >= 4 {
+            self.versions.remove(0);
+        }
+        self.versions.push((self.note.clone(), trims));
+    }
+    fn compare_controls(&mut self, ui: &mut Ui, s: &mut Session, count: usize) -> bool {
+        let b = s.comparing_mix();
+        let mut done = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(!b, "A   Original").clicked()
+                && b
+                && let Err(err) = self.audition(s, false)
+            {
+                self.note = err;
+            }
+            if ui.add_enabled(count > 0, egui::Button::selectable(b, "B   Preview")).clicked()
+                && !b
+                && let Err(err) = self.audition(s, true)
+            {
+                self.note = err;
+            }
+        });
+        if b {
+            ui.strong("Hearing B · project still on A");
+            ui.small("Switch to A to adjust. Hiding the panel or editing restores A.");
+        } else {
+            ui.small("Live fader comparison · no loudness matching");
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(count > 0, egui::Button::new(format!("Apply ({count})"))).clicked() {
+                match self.apply(s) {
+                    Ok(()) => done = true,
+                    Err(err) => self.note = err,
+                }
+            }
+            if ui.add_enabled(count > 0, egui::Button::new("Discard")).clicked() {
+                match self.audition(s, false) {
+                    Ok(()) => {
+                        for r in &mut self.rows {
+                            r.delta = 0.;
+                        }
+                        self.note = "Original mix restored.".into();
+                    }
+                    Err(err) => self.note = err,
+                }
+            }
+            if ui
+                .add_enabled(count > 0, egui::Button::new("Pin mix"))
+                .on_hover_text("Keep up to four variations for this capture")
+                .clicked()
+            {
+                self.remember();
+            }
+        });
+        if !self.versions.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.small("Recall");
+                for (i, (label, v)) in self.versions.iter().enumerate() {
+                    if ui.add_enabled(!b, egui::Button::new(format!("Mix {}", i + 1))).on_hover_text(label).clicked() {
+                        for (r, delta) in self.rows.iter_mut().zip(v) {
+                            r.delta = *delta;
+                        }
+                        self.note = label.clone();
+                    }
+                }
+            });
+            ui.small("Pins reset on edit or new measurement.");
+        }
+        done
+    }
+    fn apply(&self, s: &mut Session) -> Result<(), String> {
+        let ts = s.execute("project.tracks", &json!({})).map_err(|e| e.to_string())?;
+        let tracks = ts.as_array().ok_or("Missing tracks")?;
+        let mut ids = vec![];
+        let mut values = vec![];
+        for r in self.rows.iter().filter(|r| r.delta != 0.) {
+            let db = r.db + r.delta;
+            if r.locked
+                || r.delta.abs() > 2.
+                || !(-150.0..=6.).contains(&db)
+                || protected(s, r.id)
+                || tracks.iter().any(|t| t["solo"] == true)
+                || !tracks.iter().any(|t| {
+                    t["id"] == r.id
+                        && t["volume_db"] == r.db
+                        && t["mute"] == false
+                        && t["role"] == "regular"
+                        && t["frozen"] != true
+                })
+            {
+                return Err("Protected or changed channel. Measure again.".into());
+            }
+            ids.push(r.id);
+            values.push(db);
+        }
+        if ids.is_empty() {
+            return Err("No changes".into());
+        }
+        s.execute("track.setMixerValues", &json!({"tracks":ids,"values":values,"control":"volume"}))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    pub(super) fn draw(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>) -> bool {
+        let key = Some((id, s.change_count()));
+        if self.identity != key {
+            self.reset_capture(key);
+        }
+        self.poll(s);
+        if let Some(answer) = self.waiting.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(v) => Some(v),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(_) => Some(Err("Provider disconnected".into())),
+        }) {
+            self.waiting = None;
+            match answer {
+                Ok(v) => self.receive(v),
+                Err(e) => self.note = e,
+            }
+        }
+        let mut applied = false;
+        let max = (ui.available_width() * 0.44).clamp(210., 460.);
+        egui::Panel::right("pressure-review").default_size(314.).min_size(210.).max_size(max).resizable(true).show(
+            ui,
+            |ui| {
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    ui.heading("Pressure");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Hide").clicked() {
+                            toggle(ui.ctx());
+                        }
+                    });
+                });
+                ui.separator();
+                ui.strong("Mix engineer");
+                self.providers(ui);
+                let provider = PROVIDERS.get(self.provider).copied().unwrap_or("Codex");
+                self.health.draw(ui);
+                if let (Some((a, _)), Some((b, _))) = (self.frames.front(), self.frames.back()) {
+                    ui.small(format!("Beats {a:.1} – {b:.1}"));
+                }
+                ui.small(format!("{} tracks   /   {} readings", s.project().tracks.len(), self.frames.len()));
+                if self.rows.is_empty() {
+                    ui.label("Play a section, then review its levels. Audio stays on this computer.");
+                    if ui.add_enabled(self.frames.len() >= 6, egui::Button::new("Analyze playback")).clicked() {
+                        self.analyze(s);
+                    }
+                } else {
+                    ui.label(format!("Main sample peak  {:.1} dBFS", self.peak));
+                }
+                if !s.comparing_mix()
+                    && self.waiting.is_none()
+                    && !self.frames.is_empty()
+                    && ui.button("Measure again").clicked()
+                {
+                    self.reset_capture(key);
+                }
+                if !self.note.is_empty() {
+                    ui.label(&self.note);
+                }
+                if self.rows.is_empty() {
+                    return;
+                }
+                ui.separator();
+                if self.waiting.is_some() {
+                    ui.label(format!("Reviewing with {provider}…"));
+                    ui.ctx().request_repaint_after(Duration::from_millis(250));
+                } else {
+                    ui.add_enabled_ui(!s.comparing_mix(), |ui| {
+                        ui.label("Mix request");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.request)
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY)
+                                .char_limit(500)
+                                .hint_text("Sub Clean -0.5   or   ask AI about the kick and bass"),
+                        );
+                        if ui
+                            .button("Stage local trim")
+                            .on_hover_text("Full track name followed by a signed dB amount")
+                            .clicked()
+                        {
+                            self.trim();
+                        }
+                        ui.checkbox(
+                            &mut self.consent,
+                            format!("Share request, IDs, roles and levels with {provider}. Uses plan or credits."),
+                        );
+                        if ui
+                            .add_enabled(
+                                self.consent
+                                    && self.status.as_ref().is_some_and(|v| {
+                                        v[provider].as_str().is_some_and(|m| m.starts_with("Connected"))
+                                    }),
+                                egui::Button::new(format!("Ask {provider}")),
+                            )
+                            .clicked()
+                        {
+                            let tracks: Vec<_> = self
+                                .rows
+                                .iter()
+                                .map(
+                                    |r| json!({"id":r.id,"role":r.role,"protected":r.locked,"rms":r.rms,"peak":r.peak}),
+                                )
+                                .collect();
+                            let payload = self.payload(provider, tracks);
+                            let (tx, rx) = channel();
+                            self.consent = false;
+                            if std::thread::Builder::new()
+                                .name("pressure-review".into())
+                                .spawn(move || {
+                                    let _ = tx.send(review(payload));
+                                })
+                                .is_ok()
+                            {
+                                self.waiting = Some(rx);
+                            } else {
+                                self.note = "Could not start reviewer.".into();
+                            }
+                        }
+                    });
+                    let count = self.rows.iter().filter(|r| r.delta != 0.).count();
+                    applied = self.compare_controls(ui, s, count);
+                    ui.small("Drag dB to adjust. Ctrl+Z undoes the group.");
+                }
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for r in &mut self.rows {
+                        ui.push_id(r.id, |ui| {
+                            ui.strong(&r.name);
+                            if r.delta != 0. {
+                                ui.small(format!("{:.2} → {:.2} dB", r.db, r.db + r.delta));
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.small(format!("{:.1} RMS   {:.1} peak", r.rms, r.peak));
+                                if r.locked {
+                                    ui.small("Protected");
+                                } else {
+                                    ui.add_enabled(
+                                        !s.comparing_mix() && self.waiting.is_none(),
+                                        egui::DragValue::new(&mut r.delta)
+                                            .speed(0.1)
+                                            .range(-2.0..=2.0)
+                                            .fixed_decimals(1)
+                                            .suffix(" dB"),
+                                    );
+                                }
+                            });
+                            ui.separator();
+                        });
+                    }
+                });
+            },
+        );
+        applied
+    }
+}

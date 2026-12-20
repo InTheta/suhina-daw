@@ -9,6 +9,8 @@ use crate::{ParamEdit, Player};
 /// graph, or nothing.
 #[derive(Default)]
 pub(crate) struct PlayerSync {
+    /// An alternate playback graph. The project and history always retain A.
+    pub(crate) comparing: bool,
     pub(crate) player: Option<Player>,
     /// A background project's complete engine and live plug-in processors.
     pub(crate) suspended: Option<Player>,

@@ -15,6 +15,7 @@ pub(super) fn show(
     settings: ViewSettings,
     project: &str,
     timing: &str,
+    _source: Option<&std::path::Path>,
 ) {
     use crate::kit::native_css::row::{self, Bar, Item};
     let mut styled_ui = style_class.ui(ui);
@@ -26,9 +27,23 @@ pub(super) fn show(
     let controls_width = if custom_controls { 3.0 * CONTROL_WIDTH } else { 0.0 };
     let controls =
         Rect::from_min_max(egui::pos2((whole.right() - controls_width).max(whole.left()), whole.top()), whole.max);
-    let body = Rect::from_min_max(whole.min, egui::pos2(controls.left(), whole.bottom()));
+    let desk = Rect::from_min_max(
+        egui::pos2((controls.left() - 112.0).max(whole.left()), whole.top()),
+        egui::pos2(controls.left(), whole.bottom()),
+    );
+    let body = Rect::from_min_max(whole.min, egui::pos2(desk.left(), whole.bottom()));
+    let button = desk.shrink2(egui::vec2(6.0, 3.0)).intersect(style_class.input_clip(whole));
+    let response = widgets::button_area(ui, button, ui.scope_id().with("pressure-desk"), "Toggle Pressure AI")
+        .on_hover_text("Show or hide the mix engineer (F10)");
+    let fill = if response.hovered() { [193, 250, 204] } else { [160, 228, 177] };
+    ui.painter().rect_filled(button, 4.0, egui::Color32::from_rgb(fill[0], fill[1], fill[2]));
+    widgets::text_in(ui.painter(), button, Align2::CENTER_CENTER, "AI   F10", theme::ui_font(theme::TEXT),
+        egui::Color32::from_rgb(18, 36, 27));
+    if response.clicked() {
+        super::pressure::toggle(ui.ctx());
+    }
     let drag = ui.interact(body, ui.scope_id().with("application-bar-drag"), Sense::click_and_drag());
-    drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Suhina application bar"));
+    drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Pressure application bar"));
     if custom_controls && drag.drag_started() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
@@ -40,9 +55,9 @@ pub(super) fn show(
     // a group. The settings say which group the app's name and the project's information go in.
     let (mut start, mut center) = (Vec::new(), Vec::new());
     if settings.app_name_centered {
-        center.push(("app-name", "Suhina"));
+        center.push(("app-name", "Pressure"));
     } else {
-        start.push(("app-name", "Suhina"));
+        start.push(("app-name", "Pressure"));
     }
     let info = if settings.bar_project_centered { &mut center } else { &mut start };
     if settings.bar_project_name && !project.is_empty() {
@@ -183,7 +198,7 @@ mod tests {
             platform::with(system, || {
                 let mut harness = Harness::builder().allow_missing_glyphs().with_size((640.0, 28.0)).build_ui(|ui| {
                     let bar = crate::kit::element::APPLICATION_BAR.enter();
-                    show(ui, &bar, ViewSettings::default(), "Project", "120 BPM");
+                    show(ui, &bar, ViewSettings::default(), "Project", "120 BPM", None);
                 });
                 harness.run();
                 for label in ["Window Minimize", "Window Maximize", "Window Close"] {
@@ -213,7 +228,7 @@ mod tests {
                     bar_project_timing: true,
                     ..ViewSettings::default()
                 };
-                show(ui, &bar, settings, "Project", "120 BPM");
+                show(ui, &bar, settings, "Project", "120 BPM", None);
             });
             harness.run();
             harness.run();
@@ -233,7 +248,7 @@ mod tests {
         let x = |texts: &[(String, f32)], text: &str| texts.iter().find(|(t, _)| t.contains(text)).map(|(_, x)| *x);
         let (plain, _) = painted("");
         let (padded, _) = painted("application-bar { padding-left: 30px; }");
-        assert_eq!(x(&padded, "Suhina").zip(x(&plain, "Suhina")).map(|(a, b)| a - b), Some(22.0));
+        assert_eq!(x(&padded, "Pressure").zip(x(&plain, "Pressure")).map(|(a, b)| a - b), Some(22.0));
         let (spaced, _) = painted("application-bar group { gap: 14px; }");
         // Each item after the first of a group: the project's name, then its timing.
         let gap = |texts: &[(String, f32)]| x(texts, "120 BPM").zip(x(texts, "Project")).map(|(a, b)| a - b);
@@ -254,7 +269,7 @@ mod tests {
             let _frame = crate::kit::native_css::frame(ui);
             let bar = crate::kit::element::APPLICATION_BAR.enter();
             let settings = ViewSettings { app_name_centered: false, ..ViewSettings::default() };
-            show(ui, &bar, settings, "Project", "120 BPM");
+            show(ui, &bar, settings, "Project", "120 BPM", None);
         });
         harness.run();
         harness.run();
@@ -273,9 +288,9 @@ mod tests {
     #[test]
     fn a_rule_through_a_group_reaches_its_items() {
         let red = egui::Color32::from_rgb(255, 0, 0);
-        let plain = ink_of("", "Suhina").unwrap();
+        let plain = ink_of("", "Pressure").unwrap();
         assert_ne!(plain, red);
-        assert_eq!(ink_of("#app-bar-start > bar-item { color: #ff0000; }", "Suhina"), Some(red));
-        assert_eq!(ink_of("application-bar, #app-name { color: #ff0000; }", "Suhina"), Some(red));
+        assert_eq!(ink_of("#app-bar-start > bar-item { color: #ff0000; }", "Pressure"), Some(red));
+        assert_eq!(ink_of("application-bar, #app-name { color: #ff0000; }", "Pressure"), Some(red));
     }
 }

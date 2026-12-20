@@ -197,6 +197,8 @@ fn transport_commands_need_a_player() {
                 ParamType::Integer | ParamType::DevicePath | ParamType::Item => json!(0),
                 ParamType::Number | ParamType::Decibels => json!(1.0),
                 ParamType::Bool => json!(true),
+                ParamType::Tracks => json!(["Drums"]),
+                ParamType::Numbers => json!([0.0]),
                 _ => json!("x"),
             };
             params.insert(p.name.into(), value);

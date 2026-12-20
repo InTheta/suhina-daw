@@ -1,3 +1,26 @@
+# Pressure One · native Suhina fork
+
+This development branch builds on [Suhina](https://github.com/suhina-daw/suhina-daw).
+Pressure adds a collapsible mix engineer and reversible fader auditions. Upstream project
+information follows below. Upstream downloads do not include Pressure changes.
+
+Build with `cargo build --locked -p suhina -p suhina-plugin-host -p suhina-lua-runner`.
+Open a copy of a project, choose **F10**, play a section, then **Analyze playback**.
+Stage a small trim by entering an active track's exact name followed by a signed dB value.
+Compare **A Original** and **B Preview** during playback. **Apply** records a single undo
+step. **Discard** clears the proposal. Pins are local to the current capture. See the
+[review and preview specification](docs/spec/pressure.md).
+
+Audio editing and local review work without a provider. The optional provider adapter
+is developed separately and is not included here. Use only a trusted local adapter.
+For an audio regression test that needs no DAW projects, third-party plug-ins or audio
+hardware, run `cargo test --locked -p suhina-session --test main audio_input::`.
+
+Changes to this fork, including the Rust mixer preview and panel, are provided under
+GPL-3.0-or-later. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [ATTRIBUTION.md](ATTRIBUTION.md).
+
+---
+
 <h1 align="center">
   <a href="https://suhina.org"><img width="520" alt="Suhina" src="https://github.com/user-attachments/assets/7efa72b4-fba5-42f3-9503-0ea9f4e864f6"></a>
 </h1>

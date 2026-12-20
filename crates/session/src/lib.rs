@@ -1047,6 +1047,7 @@ impl Session {
     /// go to it from now on. Replaces (and so closes) any previous player. It should have been
     /// started with [`Session::audio`]; audio added later reaches it with the next edit.
     pub fn attach_player(&mut self, mut player: Player) {
+        self.sync.comparing = false;
         self.sync.suspended = None;
         self.sync.output_open_failed = false;
         self.configure_player(&mut player);
@@ -1275,6 +1276,7 @@ impl Session {
     /// Disconnects the audio engine; the project's plug-ins stop (each keeps its last state for
     /// when the project plays again).
     pub fn detach_player(&mut self) -> Option<Player> {
+        self.sync.comparing = false;
         self.sync.output_open_failed = false;
         self.plugins.stop_all();
         self.end_takes_now();
@@ -1298,6 +1300,7 @@ impl Session {
 
     /// Parks a project's renderer while handing its open device to the caller.
     pub(crate) fn suspend_output(&mut self) -> Result<Option<Player>, CommandError> {
+        self.end_comparison()?;
         if self.sync.player.is_none() {
             return Ok(None);
         }
@@ -2417,6 +2420,21 @@ impl Session {
         self.follow_player(scenes).map_err(|lag| lag.error)
     }
 
+    /// Whether an alternate mixer graph is being auditioned.
+    pub fn comparing_mix(&self) -> bool {
+        self.sync.comparing && self.sync.player.is_some()
+    }
+
+    fn end_comparison(&mut self) -> Result<(), CommandError> {
+        if self.sync.comparing {
+            if let Some(player) = self.sync.player.as_mut() {
+                player.update(&self.project)?;
+            }
+            self.sync.comparing = false;
+        }
+        Ok(())
+    }
+
     /// [`Session::update_player`], keeping whether a failure is the engine being busy (its queue
     /// full, its stretch thread not taking work), which a later try can clear, or one that
     /// will come again until the project changes (a graph that cannot be built).
@@ -2438,10 +2456,13 @@ impl Session {
         }
         let heard = self.take_solo.map(|_| self.heard_project().into_owned());
         let Some(player) = self.sync.player.as_mut() else { return Ok(()) };
-        player.update_with_scenes(heard.as_ref().unwrap_or(&self.project), scenes).map_err(|e| PlayerLag {
-            transient: matches!(e, suhina_engine::ControlError::Full(_) | suhina_engine::ControlError::StretchBusy),
-            error: CommandError::new(format!("the edit was made, but the playing engine could not follow it: {e}")),
-        })
+        player
+            .update_with_scenes(heard.as_ref().unwrap_or(&self.project), scenes)
+            .map(|()| self.sync.comparing = false)
+            .map_err(|e| PlayerLag {
+                transient: matches!(e, suhina_engine::ControlError::Full(_) | suhina_engine::ControlError::StretchBusy),
+                error: CommandError::new(format!("the edit was made, but the playing engine could not follow it: {e}")),
+            })
     }
 
     fn push_undo(&mut self, before: Project) {

@@ -131,3 +131,44 @@ fn an_armed_track_hears_its_input_and_monitoring_follows_the_setting() {
     run(&mut projects, "track.setAudioInput", json!({ "track": audio_track, "input": "2" })).unwrap();
     assert_eq!(stand.run_with_input(), 0.0);
 }
+
+#[test]
+fn pressure_preview_changes_only_playback_and_cancels_on_edit() {
+    let stand = Arc::new(Stand::default());
+    let mut projects = Projects::new();
+    projects.set_audio_system(stand.clone());
+    projects.add(Session::new(suhina_session::blank_project()), None).unwrap();
+    let id = track_ids(&mut projects)[2];
+    run(&mut projects, "track.setAudioInput", json!({"track":id,"input":"1","monitor":"in"})).unwrap();
+    projects.open_output(None).unwrap();
+    let a = stand.run_with_input();
+    assert!(a > 0.1);
+    let before = run(&mut projects, "project.tracks", json!({})).unwrap();
+    for values in [json!([]), json!([3]), json!([-3]), json!(["bad"])] {
+        assert!(run(&mut projects, "track.previewMix", json!({"tracks":[id],"values":values})).is_err());
+    }
+    let audition = json!({"tracks":[id],"values":[-2.0]});
+    run(&mut projects, "track.previewMix", audition.clone()).unwrap();
+    let b = stand.run_with_input();
+    assert!((20.0 * (b / a).log10() + 2.0).abs() < 0.01);
+    assert_eq!(before, run(&mut projects, "project.tracks", json!({})).unwrap());
+    run(&mut projects, "track.endPreviewMix", json!({})).unwrap();
+    assert_eq!(a, stand.run_with_input());
+    run(&mut projects, "track.previewMix", audition).unwrap();
+    run(&mut projects, "track.setPan", json!({"tracks":[id],"pan":0.2})).unwrap();
+    assert!(!projects.session_mut(None).unwrap().comparing_mix());
+    assert!(stand.run_with_input() > a, "rightward pan reaches the renderer before undo");
+    run(&mut projects, "edit.undo", json!({})).unwrap();
+    assert_eq!(before, run(&mut projects, "project.tracks", json!({})).unwrap());
+    assert_eq!(a, stand.run_with_input());
+
+    // Also queue the edit and undo between callbacks. A queued fader ramp can
+    // still be in flight on the first callback, but must settle back to A.
+    run(&mut projects, "track.previewMix", json!({"tracks":[id],"values":[-1.0]})).unwrap();
+    run(&mut projects, "track.setPan", json!({"tracks":[id],"pan":0.2})).unwrap();
+    run(&mut projects, "edit.undo", json!({})).unwrap();
+    for _ in 0..8 {
+        stand.run_with_input();
+    }
+    assert_eq!(a, stand.run_with_input());
+}

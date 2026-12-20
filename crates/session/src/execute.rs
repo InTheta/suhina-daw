@@ -52,6 +52,9 @@ impl Session {
     fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
         self.pending_disk_changes.clear();
         let prepared = self.prepare(id, params)?;
+        if matches!(prepared.spec.kind, CommandKind::EDIT | CommandKind::HISTORY) {
+            self.end_comparison()?;
+        }
         let spec = prepared.spec;
         match spec.kind {
             CommandKind::HISTORY => {

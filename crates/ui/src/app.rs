@@ -8,6 +8,7 @@
 
 mod actions;
 mod application_bar;
+mod pressure;
 mod audio_settings;
 mod background;
 mod browser_panel;
@@ -464,6 +465,7 @@ struct SaveWorker {
 }
 
 pub struct App {
+    engineer: pressure::Engineer,
     color_window: color_window::ColorWindow,
     background: background::Background,
     /// When the level meters last showed something new (`ui.input` time).
@@ -925,7 +927,7 @@ impl App {
             remember_choice: false,
             player_request: None,
             closed: Vec::new(),
-            shown: View::Session,
+            shown: if std::env::var_os("PRESSURE_ARRANGE").is_some() { View::Arrangement } else { View::Session },
             view: SessionViewState::default(),
             meters_moved_at: 0.0,
             arrangement: ArrangementViewState::default(),
@@ -935,6 +937,7 @@ impl App {
             tempo_grab: None,
             typing: typing_keys::TypingKeys::default(),
             open_request: None,
+            engineer: pressure::Engineer::default(),
             revision: 0,
             value_bumps: 0,
             frame_ctx: None,
@@ -3170,9 +3173,9 @@ impl App {
             Some(id) => {
                 let name = self.projects.name(id).unwrap_or("Untitled");
                 let unsaved = self.projects.get(id).is_some_and(Session::has_unsaved_changes);
-                format!("{name}{} - Suhina", if unsaved { " •" } else { "" })
+                format!("{name}{} - Pressure", if unsaved { " •" } else { "" })
             }
-            None => "Suhina".to_string(),
+            None => "Pressure".to_string(),
         };
         if title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -3799,6 +3802,9 @@ impl App {
 
     /// Draws the window into `ui` and runs what the user asked for.
     pub fn ui(&mut self, ui: &mut Ui) {
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F10)) {
+            pressure::toggle(ui.ctx());
+        }
         // Following the theme, the headers move when the theme does.
         if self.settings.track_headers.is_none() {
             self.arrangement.headers_left = headers_left(None);
@@ -4180,9 +4186,27 @@ impl App {
                     // Its items are laid out in its whole box, inside its border and padding (#1372).
                     bar_box(ui, &bar, egui::CornerRadius::ZERO);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(ui.max_rect()), |ui| {
-                        application_bar::show(ui, &bar, self.settings.view, &project_info, &timing)
+                        application_bar::show(
+                            ui, &bar, self.settings.view, &project_info, &timing,
+                            self.session().and_then(|session| session.source()),
+                        )
                     })
                 });
+        }
+        if !pressure::visible(ui.ctx())
+            && let Ok(session) = self.projects.session_mut(None)
+            && session.comparing_mix()
+            && session.execute("track.endPreviewMix", &json!({})).is_err()
+        {
+            pressure::toggle(ui.ctx());
+        }
+        if pressure::visible(ui.ctx()) {
+            let id = self.projects.active().map(|p| p.0);
+            if let Ok(session) = self.projects.session_mut(None) {
+                if self.engineer.draw(ui, session, id) {
+                    self.revision += 1;
+                }
+            }
         }
         // The window is one grid (#1370): the bars, the lines over and under the views, the notice
         // strip and the panels, where the sheets put them (the user-agent sheet's grid unless a

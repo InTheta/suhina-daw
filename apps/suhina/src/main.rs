@@ -313,7 +313,7 @@ fn main() -> ExitCode {
     window.app.projects_mut().set_backup_folder(backups);
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("Suhina")
+        .with_title("Pressure")
         .with_decorations(!cfg!(target_os = "windows"))
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([640.0, 400.0])
@@ -584,7 +584,7 @@ impl Window {
             && let Some(start_up) = self.start_up.take()
         {
             self.start(start_up);
-            self.app.check_updates_at_start(ui.ctx());
+            // Pressure is a local fork. The upstream nightly update check is opt-in via Help.
         }
         if let Some(splash) = self.splash.as_mut()
             && !splash.started()
