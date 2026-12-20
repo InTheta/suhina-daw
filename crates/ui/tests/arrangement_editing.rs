@@ -299,3 +299,28 @@ fn vertical_ruler_drag_zooms_about_the_press_and_reverses() {
     assert!((restored.width() - before.width()).abs() < 1.0);
     assert!((restored.center().x - at.x).abs() < 1.0);
 }
+
+#[test]
+fn pressure_panel_returns_the_ruler_width_and_keeps_zoom_available() {
+    let mut harness = arrangement(Session::new(demo_project()));
+    let full = harness.get_by_label("Ruler").rect();
+    harness.key_press(Key::F10);
+    harness.run();
+    let narrow = harness.get_by_label("Ruler").rect();
+    assert!(narrow.width() < full.width());
+    let clip = "Clip Beat A on Drums at bar 1";
+    let before = harness.get_by_label(clip).rect().width();
+    let at = egui::pos2(narrow.left() + 80.0, narrow.center().y);
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    let end = at + egui::vec2(0.0, 25.0);
+    harness.hover_at(end);
+    harness.run();
+    harness.drop_at(end);
+    harness.run();
+    assert!(harness.get_by_label(clip).rect().width() > before);
+    harness.key_press(Key::F10);
+    harness.run();
+    assert_eq!(harness.get_by_label("Ruler").rect().width(), full.width());
+}

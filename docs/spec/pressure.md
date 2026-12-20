@@ -1,6 +1,6 @@
 # Pressure mix review in Suhina
 
-F10 or the application bar toggles a right side panel. Closing it returns its width to the DAW.
+Pressure opens with the full timeline width. F10 or the application bar toggles a right side panel. Closing it returns its width to the DAW.
 The panel samples mixer levels during playback on the UI thread. Freeze a report for review.
 A project switch or edit invalidates the report. Solo, automated volume, frozen and nonregular
 channels are protected. One deliberate apply runs one undoable mixer command. External review

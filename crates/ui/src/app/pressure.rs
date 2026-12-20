@@ -13,7 +13,7 @@ fn key() -> egui::Id {
     egui::Id::unique("pressure-open")
 }
 pub(super) fn visible(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp(key()).unwrap_or(true))
+    ctx.data(|d| d.get_temp(key()).unwrap_or(false))
 }
 pub(super) fn toggle(ctx: &Context) {
     let show = !visible(ctx);
