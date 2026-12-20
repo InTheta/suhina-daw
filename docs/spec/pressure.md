@@ -27,6 +27,11 @@ session. Opening the view sends nothing. A button requests account usage or rece
 When authentication is required the user can start browser sign-in. These actions run off the UI
 thread and send no project data. They cannot generate music or spend credits.
 
+Recent songs lists up to eight results. Prepare requests a local audio file through
+the helper without authorising a charge. Link file accepts an absolute path to the
+user's own local audio for the current list. Drag a ready song to use the browser's
+ordinary audio drop targets, snap and undo. Downloading alone never adds a clip.
+
 ## Live comparison
 
 track.previewMix takes a tracks list and an equally long list of relative fader values in dB.

@@ -4231,7 +4231,7 @@ impl App {
         if pressure::visible(ui.ctx()) {
             let id = self.projects.active().map(|p| p.0);
             if let Ok(session) = self.projects.session_mut(None) {
-                if self.engineer.draw(ui, session, id) {
+                if self.engineer.draw(ui, session, id, &mut self.browser.drag) {
                     self.revision += 1;
                 }
             }

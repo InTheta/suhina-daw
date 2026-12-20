@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pressure mix review. See docs/spec/pressure.md.
+use crate::interaction::drop::{self, BrowserItem};
 use egui::{Context, Ui};
 use serde_json::{Value, json};
 use std::{
@@ -151,8 +152,25 @@ fn review(payload: Value) -> Result<Value, String> {
 }
 const PROVIDERS: [&str; 3] = ["Codex", "Claude Code", "OpenRouter"];
 
+struct Song {
+    id: String,
+    title: String,
+    item: Option<BrowserItem>,
+    link: Option<String>,
+}
+
+fn song_file(raw: &str) -> Option<BrowserItem> {
+    let path = std::path::Path::new(raw.trim().trim_matches('"'));
+    if !path.is_absolute() || !matches!(suhina_media::info::kind_of(path), Some(suhina_media::info::FileKind::Sample)) {
+        return None;
+    }
+    drop::system_file(path)
+}
+
 #[derive(Default)]
 struct Suno {
+    songs: Vec<Song>,
+    query: String,
     open: bool,
     waiting: Option<Receiver<Result<Value, String>>>,
     message: String,
@@ -160,6 +178,62 @@ struct Suno {
 }
 
 impl Suno {
+    fn receive_songs(&mut self, v: &Value) {
+        if v["ok"] != true {
+            if self.needs_login {
+                self.songs.clear();
+            }
+            return;
+        }
+        if let Some(rows) = v["songs"].as_array() {
+            self.songs = rows
+                .iter()
+                .take(8)
+                .filter_map(|row| {
+                    let id = row["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 64)?;
+                    Some(Song {
+                        id: id.into(),
+                        title: row["title"].as_str()?.chars().take(120).collect(),
+                        item: row["path"].as_str().and_then(song_file),
+                        link: None,
+                    })
+                })
+                .collect();
+            if !self.songs.is_empty() {
+                self.message = "Prepare a song or link a local file, then drag it onto a track.".into();
+            }
+        } else if let Some(path) = v["path"].as_str()
+            && let Some(song) = self.songs.iter_mut().find(|s| v["id"].as_str() == Some(&s.id))
+        {
+            song.item = song_file(path);
+            if song.item.is_none() {
+                self.message = "Unsupported audio. Link a local WAV or MP3.".into();
+            }
+        }
+    }
+
+    fn request(&mut self, ui: &Ui, payload: Value) {
+        let (tx, rx) = channel();
+        let message = match payload["op"].as_str() {
+            Some("suno_login") => "Complete sign-in in your browser…",
+            Some("suno_import") => "Preparing audio… You can keep editing.",
+            _ => "Contacting Suno…",
+        };
+        if std::thread::Builder::new()
+            .name("pressure-suno".into())
+            .spawn(move || {
+                let _ = tx.send(review(payload));
+            })
+            .is_err()
+        {
+            self.message = "Could not start the Suno helper.".into();
+            return;
+        }
+        self.waiting = Some(rx);
+        self.message = message.into();
+        ui.ctx().request_repaint_after(Duration::from_millis(200));
+    }
+
     fn poll(&mut self, ctx: &Context) {
         let Some(rx) = &self.waiting else { return };
         match rx.try_recv() {
@@ -170,6 +244,7 @@ impl Suno {
             Ok(Ok(v)) if v["ok"].is_boolean() && v["message"].as_str().is_some_and(|s| !s.trim().is_empty()) => {
                 self.message = v["message"].as_str().unwrap_or_default().chars().take(4096).collect();
                 self.needs_login = v["needs_login"] == true && v["ok"] == false;
+                self.receive_songs(&v);
             }
             _ => {
                 self.message = "Suno is unavailable. Check the Pressure launcher and try again.".into();
@@ -179,10 +254,24 @@ impl Suno {
         self.waiting = None;
     }
 
-    fn draw(&mut self, ui: &mut Ui) {
+    fn draw(&mut self, ui: &mut Ui, drag: &mut Option<Vec<BrowserItem>>) {
         use crate::kit::controls::button_if;
         self.poll(ui.ctx());
         ui.small("Uses Codex OAuth. No project data is sent or credits spent.");
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Search songs")
+                    .char_limit(200)
+                    .desired_width((ui.available_width() - 70.).max(48.)),
+            );
+            let ready = self.waiting.is_none() && !self.query.trim().is_empty();
+            if button_if(ui, "Search", ready).clicked()
+                || (ready && response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            {
+                self.request(ui, json!({"op":"suno_library","query":self.query.trim()}));
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             for (label, op) in
                 [("Check usage", "suno_status"), ("Recent songs", "suno_library"), ("Sign in to Suno", "suno_login")]
@@ -191,27 +280,56 @@ impl Suno {
                     continue;
                 }
                 if button_if(ui, label, self.waiting.is_none()).clicked() {
-                    let (tx, rx) = channel();
-                    if std::thread::Builder::new()
-                        .name("pressure-suno".into())
-                        .spawn(move || {
-                            let _ = tx.send(review(json!({"op":op})));
-                        })
-                        .is_err()
-                    {
-                        self.message = "Could not start the Suno helper.".into();
-                        continue;
-                    }
-                    self.waiting = Some(rx);
-                    self.message =
-                        if op == "suno_login" { "Complete sign-in in your browser…" } else { "Contacting Suno…" }
-                            .into();
-                    ui.ctx().request_repaint_after(Duration::from_millis(200));
+                    self.request(ui, json!({"op":op}));
                 }
             }
         });
         egui::ScrollArea::vertical().id_salt("suno-results").show(ui, |ui| {
             ui.label(&self.message);
+            let mut prepare = None;
+            for song in &mut self.songs {
+                ui.push_id(&song.id, |ui| {
+                    ui.separator();
+                    if let Some(item) = &song.item {
+                        let response = ui
+                            .add(egui::Label::new(format!("Drag  ·  {}", song.title)).wrap().sense(egui::Sense::drag()))
+                            .on_hover_cursor(egui::CursorIcon::Grab)
+                            .on_hover_text(&item.name);
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            *drag = Some(vec![item.clone()]);
+                        }
+                    } else {
+                        ui.label(&song.title);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if song.item.is_none() && button_if(ui, "Prepare", self.waiting.is_none()).clicked() {
+                            prepare = Some(song.id.clone());
+                        }
+                        if button_if(ui, "Link file", self.waiting.is_none()).clicked() {
+                            song.link = Some(String::new());
+                        }
+                    });
+                    if let Some(text) = &mut song.link {
+                        ui.add(
+                            egui::TextEdit::singleline(text).hint_text("Paste full audio file path").char_limit(4096),
+                        );
+                        if button_if(ui, "Use file", !text.trim().is_empty()).clicked() {
+                            if let Some(item) = song_file(text)
+                                .filter(|_| std::path::Path::new(text.trim().trim_matches('"')).is_file())
+                            {
+                                song.item = Some(item);
+                                song.link = None;
+                                self.message = "Linked for this list. Drag the title onto a track.".into();
+                            } else {
+                                self.message = "Choose an existing audio file with its full path.".into();
+                            }
+                        }
+                    }
+                });
+            }
+            if let Some(id) = prepare {
+                self.request(ui, json!({"op":"suno_import","audio_id":id}));
+            }
         });
     }
 }
@@ -539,7 +657,13 @@ impl Engineer {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-    pub(super) fn draw(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>) -> bool {
+    pub(super) fn draw(
+        &mut self,
+        ui: &mut Ui,
+        s: &mut Session,
+        id: Option<u32>,
+        drag: &mut Option<Vec<BrowserItem>>,
+    ) -> bool {
         let key = Some((id, s.change_count()));
         if self.identity != key {
             self.reset_capture(key);
@@ -587,7 +711,7 @@ impl Engineer {
                     }
                 });
                 if self.suno.open && !s.comparing_mix() {
-                    self.suno.draw(ui);
+                    self.suno.draw(ui, drag);
                     return;
                 }
                 self.providers(ui);
@@ -716,6 +840,41 @@ impl Engineer {
 #[cfg(test)]
 mod suno_tests {
     use super::*;
+
+    #[test]
+    fn suno_drag_starts_a_browser_audio_drop() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut panel = Suno::default();
+        let path = std::env::temp_dir().join("drag.wav");
+        panel.receive_songs(&json!({"ok":true,"songs":[{"title":"Orbit","id":"test","path":path}]}));
+        let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(314., 640.)).build_ui_state(
+            |ui, state: &mut (Suno, Option<Vec<BrowserItem>>)| state.0.draw(ui, &mut state.1),
+            (panel, None),
+        );
+        h.run();
+        let at = h.get_by_label("Drag  ·  Orbit").rect().center();
+        h.hover_at(at);
+        h.step();
+        h.drag_at(at);
+        h.step();
+        h.hover_at(at + egui::vec2(-32., 16.));
+        h.step();
+        assert_eq!(h.state().1, Some(vec![drop::system_file(&path).unwrap()]));
+    }
+
+    #[test]
+    fn suno_audio_drag_uses_the_selected_local_file() {
+        let mut panel = Suno::default();
+        let file = std::env::temp_dir().join("pressure-song.wav");
+        panel.receive_songs(&json!({"ok":true,"songs":[{"title":"Twin","id":"one"},{"title":"Twin","id":"two"}]}));
+        panel.receive_songs(&json!({"ok":true,"id":"two","path":file}));
+        assert!(panel.songs[0].item.is_none());
+        assert_eq!(panel.songs[1].item, drop::system_file(&file));
+        assert!(panel.songs[1].item.is_some());
+        assert!(song_file("relative.wav").is_none());
+        assert!(song_file("https://example.com/file.wav").is_none());
+        assert!(song_file(&file.with_extension("dsp").to_string_lossy()).is_none());
+    }
 
     #[test]
     fn suno_preserves_pending_request_across_capture_reset() {
