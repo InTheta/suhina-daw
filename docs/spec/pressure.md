@@ -20,6 +20,13 @@ channels are protected. One deliberate apply runs one undoable mixer command. Ex
 requires explicit consent and sends the typed request, protection flags, role labels, levels and numeric track identifiers.
 No browser, network or model is required to edit or review locally.
 
+## Suno MCP
+
+The Suno MCP view in the F10 panel uses the launcher's helper and the existing Codex OAuth
+session. Opening the view sends nothing. A button requests account usage or recent song titles.
+When authentication is required the user can start browser sign-in. These actions run off the UI
+thread and send no project data. They cannot generate music or spend credits.
+
 ## Live comparison
 
 track.previewMix takes a tracks list and an equally long list of relative fader values in dB.

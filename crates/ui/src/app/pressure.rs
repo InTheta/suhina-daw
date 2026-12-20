@@ -31,6 +31,7 @@ struct Row {
 }
 #[derive(Default)]
 pub(super) struct Engineer {
+    suno: Suno,
     provider: usize,
     status: Option<Value>,
     checking: Option<Receiver<Result<Value, String>>>,
@@ -149,10 +150,77 @@ fn review(payload: Value) -> Result<Value, String> {
         .map_err(|_| "Review failed. Check the provider installation and sign-in.".into())
 }
 const PROVIDERS: [&str; 3] = ["Codex", "Claude Code", "OpenRouter"];
+
+#[derive(Default)]
+struct Suno {
+    open: bool,
+    waiting: Option<Receiver<Result<Value, String>>>,
+    message: String,
+    needs_login: bool,
+}
+
+impl Suno {
+    fn poll(&mut self, ctx: &Context) {
+        let Some(rx) = &self.waiting else { return };
+        match rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            Ok(Ok(v)) if v["ok"].is_boolean() && v["message"].as_str().is_some_and(|s| !s.trim().is_empty()) => {
+                self.message = v["message"].as_str().unwrap_or_default().chars().take(4096).collect();
+                self.needs_login = v["needs_login"] == true && v["ok"] == false;
+            }
+            _ => {
+                self.message = "Suno is unavailable. Check the Pressure launcher and try again.".into();
+                self.needs_login = false;
+            }
+        }
+        self.waiting = None;
+    }
+
+    fn draw(&mut self, ui: &mut Ui) {
+        use crate::kit::controls::button_if;
+        self.poll(ui.ctx());
+        ui.small("Uses Codex OAuth. No project data is sent or credits spent.");
+        ui.horizontal_wrapped(|ui| {
+            for (label, op) in
+                [("Check usage", "suno_status"), ("Recent songs", "suno_library"), ("Sign in to Suno", "suno_login")]
+            {
+                if op == "suno_login" && !self.needs_login {
+                    continue;
+                }
+                if button_if(ui, label, self.waiting.is_none()).clicked() {
+                    let (tx, rx) = channel();
+                    if std::thread::Builder::new()
+                        .name("pressure-suno".into())
+                        .spawn(move || {
+                            let _ = tx.send(review(json!({"op":op})));
+                        })
+                        .is_err()
+                    {
+                        self.message = "Could not start the Suno helper.".into();
+                        continue;
+                    }
+                    self.waiting = Some(rx);
+                    self.message =
+                        if op == "suno_login" { "Complete sign-in in your browser…" } else { "Contacting Suno…" }
+                            .into();
+                    ui.ctx().request_repaint_after(Duration::from_millis(200));
+                }
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("suno-results").show(ui, |ui| {
+            ui.label(&self.message);
+        });
+    }
+}
+
 impl Engineer {
     fn reset_capture(&mut self, key: Option<(Option<u32>, u64)>) {
         *self = Self {
             identity: key,
+            suno: std::mem::take(&mut self.suno),
             provider: self.provider,
             status: self.status.take(),
             checking: self.checking.take(),
@@ -503,7 +571,25 @@ impl Engineer {
                     });
                 });
                 ui.separator();
-                ui.strong("Mix engineer");
+                ui.horizontal_wrapped(|ui| {
+                    use crate::kit::controls::choice_word;
+                    if choice_word(ui, "Mix engineer", "Mix engineer", !self.suno.open).clicked() {
+                        self.suno.open = false;
+                    }
+                    if ui
+                        .add_enabled_ui(!s.comparing_mix(), |ui| {
+                            choice_word(ui, "Suno MCP", "Suno MCP", self.suno.open)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.suno.open = true;
+                    }
+                });
+                if self.suno.open && !s.comparing_mix() {
+                    self.suno.draw(ui);
+                    return;
+                }
                 self.providers(ui);
                 let provider = PROVIDERS.get(self.provider).copied().unwrap_or("Codex");
                 self.health.draw(ui);
@@ -624,5 +710,43 @@ impl Engineer {
             },
         );
         applied
+    }
+}
+
+#[cfg(test)]
+mod suno_tests {
+    use super::*;
+
+    #[test]
+    fn suno_preserves_pending_request_across_capture_reset() {
+        let mut engineer = Engineer::default();
+        let (tx, rx) = channel();
+        engineer.suno.waiting = Some(rx);
+        engineer.reset_capture(Some((None, 1)));
+        let ctx = Context::default();
+        engineer.suno.poll(&ctx);
+        assert!(engineer.suno.waiting.is_some());
+        tx.send(Ok(json!({"ok":true, "message":"First\nSecond"}))).unwrap();
+        engineer.suno.poll(&ctx);
+        assert_eq!(engineer.suno.message, "First\nSecond");
+        assert!(!engineer.suno.needs_login);
+        assert!(engineer.suno.waiting.is_none());
+    }
+
+    #[test]
+    fn suno_offers_login_only_on_explicit_auth_failure() {
+        let mut suno = Suno::default();
+        for (reply, expected) in [
+            (json!({"ok":false,"needs_login":true,"message":"Sign in"}), true),
+            (json!({"needs_login":true}), false),
+            (json!({"ok":false,"message":"Offline"}), false),
+        ] {
+            let (tx, rx) = channel();
+            suno.waiting = Some(rx);
+            tx.send(Ok(reply)).unwrap();
+            suno.poll(&Context::default());
+            assert_eq!(suno.needs_login, expected);
+            assert!(!suno.message.is_empty());
+        }
     }
 }
