@@ -52,6 +52,9 @@ impl Session {
     fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
         self.pending_disk_changes.clear();
         let prepared = self.prepare(id, params)?;
+        if id == "arrangement.captureVersion" && self.comparing_mix() {
+            return Err("Return to Current before capturing a version".into());
+        }
         if matches!(prepared.spec.kind, CommandKind::EDIT | CommandKind::HISTORY) {
             self.end_comparison()?;
         }

@@ -699,7 +699,7 @@ impl Engineer {
                     let (slots, heard) = s.arrangement_versions();
                     ui.separator();
                     ui.strong("Arrangement versions");
-                    ui.small("This tab only · current mix · saves and exports use Current");
+                    ui.small("Save the project to keep A/B · Exports use Current");
                     for (index, (label, count)) in ["A", "B"].into_iter().zip(slots).enumerate() {
                         ui.horizontal(|ui| {
                             let caption = count.map_or_else(|| label.into(), |n| format!("{label}   {n} clips"));
@@ -712,11 +712,29 @@ impl Engineer {
                             }
                             let replace = count.is_some();
                             let button = if replace { "Replace" } else { "Capture" };
-                            if ui.add_enabled(!s.comparing_mix(), egui::Button::new(button)).clicked()
-                                && let Err(e) =
-                                    s.execute("arrangement.captureVersion", &json!({"slot":label,"replace":replace}))
+                            if ui.add_enabled(!s.comparing_mix(), egui::Button::new(button)).clicked() {
+                                match s.execute("arrangement.captureVersion", &json!({"slot":label,"replace":replace}))
+                                {
+                                    Ok(_) => {
+                                        applied = true;
+                                        self.note = format!("Captured {label}. Save to keep it.");
+                                    }
+                                    Err(e) => self.note = e.to_string(),
+                                }
+                            }
+                            if heard == Some(index)
+                                && ui
+                                    .button("Restore")
+                                    .on_hover_text("Make this arrangement Current. Undo to go back.")
+                                    .clicked()
                             {
-                                self.note = e.to_string();
+                                match s.execute("arrangement.restoreVersion", &json!({"slot":label})) {
+                                    Ok(_) => {
+                                        applied = true;
+                                        self.note = format!("Restored {label} to Current.");
+                                    }
+                                    Err(e) => self.note = e.to_string(),
+                                }
                             }
                         });
                     }

@@ -428,6 +428,10 @@ fn arrangement_ab_changes_playback_without_editing_the_current_song() {
     let mut level = |slot: &str| {
         let r = run(&mut s, "arrangement.auditionVersion", json!({"slot":slot})).unwrap();
         assert_eq!(r["hearing"], slot);
+        if slot == "A" {
+            assert!(run(&mut s, "arrangement.captureVersion", json!({"slot":"B","replace":true})).is_err());
+            assert_eq!(s.arrangement_versions().1, Some(0));
+        }
         let mut samples = [0.0f32; 1024];
         // Let the scheduled graph change and its crossfade complete before metering.
         for _ in 0..16 {
@@ -442,4 +446,32 @@ fn arrangement_ab_changes_playback_without_editing_the_current_song() {
     assert!((b - current).abs() < 0.001);
     assert_eq!(&before, s.project());
     assert_eq!(history, s.undo_steps());
+}
+
+#[test]
+fn arrangement_ab_persists_and_restores_with_undo() {
+    let dir = temp_dir("persist-ab");
+    let file = sine(&dir, "source.wav", 2.0, 220.0);
+    let mut s = audio_session(&dir, &[&file], 0.0);
+    let path = dir.join("versions.suhina");
+    s.save(&path, false).unwrap();
+    run(&mut s, "arrangement.captureVersion", json!({"slot":"A"})).unwrap();
+    assert!(s.has_unsaved_changes());
+    run(&mut s, "clip.split", json!({"track":3,"index":0,"at":2.0})).unwrap();
+    run(&mut s, "arrangement.captureVersion", json!({"slot":"B"})).unwrap();
+    s.save(&path, false).unwrap();
+    let (mut s, _) = Session::open(&path).unwrap();
+    assert_eq!(s.arrangement_versions(), ([Some(1), Some(2)], None));
+    let before = s.project().clone();
+    run(&mut s, "arrangement.restoreVersion", json!({"slot":"A"})).unwrap();
+    assert_eq!(lane_clips(&s, 3).len(), 1);
+    run(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(&before, s.project());
+    run(&mut s, "arrangement.captureVersion", json!({"slot":"A","replace":true})).unwrap();
+    run(&mut s, "arrangement.restoreVersion", json!({"slot":"A"})).unwrap();
+    assert_eq!(lane_clips(&s, 3).len(), 2);
+    run(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(s.arrangement_versions(), ([Some(1), Some(2)], None));
+    run(&mut s, "arrangement.restoreVersion", json!({"slot":"A"})).unwrap();
+    assert_eq!(lane_clips(&s, 3).len(), 1);
 }

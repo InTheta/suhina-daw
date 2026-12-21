@@ -456,3 +456,30 @@ fn pressure_f4_drag_out_preserves_the_audio_clip() {
     h.run();
     assert_eq!(h.state().session().unwrap().project(), &before);
 }
+
+#[test]
+fn pressure_f10_captures_auditions_and_restores_a_version() {
+    let (mut h, _) = window("pressure-versions");
+    let mut s = Session::new(blank_project());
+    let mut renderer =
+        suhina_engine::Renderer::stopped(s.project(), s.audio(), 48_000, suhina_session::devices()).unwrap();
+    s.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    h.state_mut().set_session(s, &[]);
+    h.run();
+    h.key_press(Key::F10);
+    h.run();
+    h.query_all_by_label("Capture").next().unwrap().click();
+    h.run();
+    assert_eq!(h.state().session().unwrap().arrangement_versions(), ([Some(0), None], None));
+    h.get_by_label_contains("A   0 clips").click();
+    h.run();
+    assert_eq!(h.state().session().unwrap().arrangement_versions().1, Some(0));
+    h.get_by_label("Restore").click();
+    h.run();
+    assert_eq!(h.state().session().unwrap().arrangement_versions().1, None);
+    h.get_by_label_contains("A   0 clips").click();
+    h.run();
+    h.key_press(Key::F10);
+    h.run();
+    assert_eq!(h.state().session().unwrap().arrangement_versions().1, None);
+}

@@ -399,10 +399,15 @@ impl PreparedDawproject {
     }
 }
 
+struct VersionCache {
+    bytes: Vec<u8>,
+    timeline: suhina_model::Arrangement,
+}
+
 pub struct Session {
     project: Project,
-    // Per-tab arrangement previews. Never included in the saved project or undo history.
-    versions: [Option<Box<Project>>; 2],
+    // The project extensions own the versions. Cache decoded arrangements for repeated auditions.
+    versions: [Option<Box<VersionCache>>; 2],
     heard_version: Option<usize>,
     /// This open project's identity, counted from the process's first session: a reading that
     /// must be told apart from another tab's (`project.info`), never saved.
@@ -2575,12 +2580,21 @@ impl Session {
         self.follow_player(scenes).map_err(|lag| lag.error)
     }
 
+    fn version_bytes(&self, index: usize) -> Option<&[u8]> {
+        let key = if index == 0 { "A" } else { "B" };
+        self.project
+            .extensions
+            .0
+            .iter()
+            .find(|e| e.format == "pressure.arrangement.v1" && e.key == key)
+            .map(|e| e.data.as_slice())
+    }
+
     /// Captured clip counts and the currently auditioned slot, if any.
     pub fn arrangement_versions(&self) -> ([Option<usize>; 2], Option<usize>) {
-        let counts = self
-            .versions
-            .each_ref()
-            .map(|slot| slot.as_deref().map(|p| p.arrangement.lanes.iter().map(|l| l.clips.len()).sum()));
+        let counts = [0, 1].map(|i| {
+            self.version_bytes(i).map(|bytes| bytes.first_chunk::<8>().map_or(0, |n| u64::from_le_bytes(*n) as usize))
+        });
         (counts, self.heard_version.filter(|_| self.comparing_mix()))
     }
 

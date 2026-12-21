@@ -332,41 +332,7 @@ fn project_value(p: &Project) -> Value {
     out.insert("tracks".into(), p.tracks.iter().map(track_value).collect());
     out.insert("channels".into(), p.channels.iter().map(channel_value).collect());
     out.insert("contents".into(), p.contents.iter().map(content_value).collect());
-    let mut arrangement = json!({ "lanes": p.arrangement.lanes.iter().map(|lane| {
-        let mut out = json!({
-            "name": lane.name,
-            "track": lane.track.map(|t| t.0),
-            "clips": lane.clips.iter().map(clip_value).collect::<Vec<_>>(),
-        });
-        with_id(&mut out, lane.id.0);
-        out
-    }).collect::<Vec<_>>() });
-    // Left out when there are none, so a project without markers is written as before.
-    if !p.arrangement.markers.is_empty() {
-        // A marker's id lives only while the project is open, so it is not written (#763 › 1).
-        arrangement["markers"] =
-            p.arrangement.markers.iter().map(|m| json!({ "beat": number(m.beat), "name": m.name })).collect();
-    }
-    // Take lanes (#909), left out when there are none, so a project without is written as before.
-    if !p.arrangement.takes.is_empty() {
-        arrangement["takes"] = p
-            .arrangement
-            .takes
-            .iter()
-            .map(|t| {
-                let mut take = json!({
-                    "track": t.track.0,
-                    "name": t.name,
-                    "clips": t.clips.iter().map(clip_value).collect::<Vec<_>>(),
-                });
-                // A take's own color (#989), left out while it takes the palette's.
-                if let Some(Rgb(r, g, b)) = t.color {
-                    take["color"] = json!(format!("#{r:02X}{g:02X}{b:02X}"));
-                }
-                take
-            })
-            .collect();
-    }
+    let arrangement = arrangement_value(&p.arrangement);
     out.insert("arrangement".into(), arrangement);
     let launcher = json!({
         "scenes": p.launcher.scenes.iter().map(scene_value).collect::<Vec<_>>(),
@@ -1674,59 +1640,7 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
         markers_left: std::cell::Cell::new(MAX_LEGACY_MARKERS),
     };
     let contents: Vec<ClipContent> = contents.into_iter().map(|(c, _)| c).collect();
-    let arrangement = match p.get("arrangement") {
-        None | Some(Value::Null) => Arrangement::default(),
-        Some(a) => {
-            let a = object(a, "project.arrangement")?;
-            let mut lanes = Vec::new();
-            for (i, v) in list(a, "lanes", "project.arrangement")?.iter().enumerate() {
-                let at = format!("project.arrangement.lanes[{i}]");
-                let lane = object(v, &at)?;
-                let clips = list(lane, "clips", &at)?
-                    .iter()
-                    .enumerate()
-                    .map(|(j, c)| read_clip(c, &format!("{at}.clips[{j}]"), &legacy))
-                    .collect::<Result<_, _>>()?;
-                lanes.push(ArrangementLane {
-                    id: LaneId(read_id(lane, &at)?),
-                    name: text(lane, "name", &at)?,
-                    track: optional_whole(lane, "track", &at)?.map(TrackId),
-                    clips,
-                });
-            }
-            let mut markers = Vec::new();
-            for (i, v) in list(a, "markers", "project.arrangement")?.iter().enumerate() {
-                let at = format!("project.arrangement.markers[{i}]");
-                let m = object(v, &at)?;
-                let beat = float(m, "beat", &at)?;
-                if beat < 0.0 {
-                    return Err(format!("{at}.beat: expected a beat from 0 on").into());
-                }
-                markers.push(Marker::new(beat, text(m, "name", &at)?));
-            }
-            let mut takes = Vec::new();
-            for (i, v) in list(a, "takes", "project.arrangement")?.iter().enumerate() {
-                let at = format!("project.arrangement.takes[{i}]");
-                let take = object(v, &at)?;
-                let clips = list(take, "clips", &at)?
-                    .iter()
-                    .enumerate()
-                    .map(|(j, c)| read_clip(c, &format!("{at}.clips[{j}]"), &legacy))
-                    .collect::<Result<Vec<_>, _>>()?;
-                // A take's clips have no ids: commands name a take by its track and number.
-                let clips = clips.into_iter().map(|c| Clip { id: ClipId::NONE, ..c }).collect();
-                takes.push(TakeLane {
-                    track: TrackId(whole(take, "track", &at)?),
-                    name: text(take, "name", &at)?,
-                    clips,
-                    color: read_color(take.get("color"), &at)?,
-                });
-            }
-            let mut arrangement = Arrangement { lanes, markers: markers.into(), takes };
-            arrangement.sort_markers();
-            arrangement
-        }
-    };
+    let arrangement = read_arrangement(p.get("arrangement"), &legacy)?;
     // Before version 9 a project's mappings were the launcher's launch mappings (#1162).
     let mut older_mappings: Vec<ControllerMapping> = Vec::new();
     let mut older_sources = HashSet::new();
@@ -2841,6 +2755,108 @@ fn fade_curve(c: &Obj, fade: &str, at: &str) -> Result<FadeCurve, ProjectFileErr
         return Err(format!("{at}.{curve_key}: expected -1 to 1, got {curve}").into());
     }
     Ok(FadeCurve { shape, curve })
+}
+
+/// Native timeline only, for Pressure versions sharing the project's media and mixer.
+pub fn arrangement_value(timeline: &Arrangement) -> Value {
+    let mut arrangement = json!({ "lanes": timeline.lanes.iter().map(|lane| {
+        let mut out = json!({
+            "name": lane.name,
+            "track": lane.track.map(|t| t.0),
+            "clips": lane.clips.iter().map(clip_value).collect::<Vec<_>>(),
+        });
+        with_id(&mut out, lane.id.0);
+        out
+    }).collect::<Vec<_>>() });
+    // Left out when there are none, so a project without markers is written as before.
+    if !timeline.markers.is_empty() {
+        // A marker's id lives only while the project is open, so it is not written (#763 › 1).
+        arrangement["markers"] =
+            timeline.markers.iter().map(|m| json!({ "beat": number(m.beat), "name": m.name })).collect();
+    }
+    // Take lanes (#909), left out when there are none, so a project without is written as before.
+    if !timeline.takes.is_empty() {
+        arrangement["takes"] = timeline
+            .takes
+            .iter()
+            .map(|t| {
+                let mut take = json!({
+                    "track": t.track.0,
+                    "name": t.name,
+                    "clips": t.clips.iter().map(clip_value).collect::<Vec<_>>(),
+                });
+                // A take's own color (#989), left out while it takes the palette's.
+                if let Some(Rgb(r, g, b)) = t.color {
+                    take["color"] = json!(format!("#{r:02X}{g:02X}{b:02X}"));
+                }
+                take
+            })
+            .collect();
+    }
+    arrangement
+}
+
+/// Decode a current-format timeline. The caller must validate it against its project.
+pub fn arrangement_from_value(value: &Value) -> Result<Arrangement, ProjectFileError> {
+    let legacy = Legacy { states: HashMap::new(), markers_left: std::cell::Cell::new(0) };
+    read_arrangement(Some(value), &legacy)
+}
+
+fn read_arrangement(value: Option<&Value>, legacy: &Legacy) -> Result<Arrangement, ProjectFileError> {
+    let arrangement = match value {
+        None | Some(Value::Null) => Arrangement::default(),
+        Some(a) => {
+            let a = object(a, "project.arrangement")?;
+            let mut lanes = Vec::new();
+            for (i, v) in list(a, "lanes", "project.arrangement")?.iter().enumerate() {
+                let at = format!("project.arrangement.lanes[{i}]");
+                let lane = object(v, &at)?;
+                let clips = list(lane, "clips", &at)?
+                    .iter()
+                    .enumerate()
+                    .map(|(j, c)| read_clip(c, &format!("{at}.clips[{j}]"), legacy))
+                    .collect::<Result<_, _>>()?;
+                lanes.push(ArrangementLane {
+                    id: LaneId(read_id(lane, &at)?),
+                    name: text(lane, "name", &at)?,
+                    track: optional_whole(lane, "track", &at)?.map(TrackId),
+                    clips,
+                });
+            }
+            let mut markers = Vec::new();
+            for (i, v) in list(a, "markers", "project.arrangement")?.iter().enumerate() {
+                let at = format!("project.arrangement.markers[{i}]");
+                let m = object(v, &at)?;
+                let beat = float(m, "beat", &at)?;
+                if beat < 0.0 {
+                    return Err(format!("{at}.beat: expected a beat from 0 on").into());
+                }
+                markers.push(Marker::new(beat, text(m, "name", &at)?));
+            }
+            let mut takes = Vec::new();
+            for (i, v) in list(a, "takes", "project.arrangement")?.iter().enumerate() {
+                let at = format!("project.arrangement.takes[{i}]");
+                let take = object(v, &at)?;
+                let clips = list(take, "clips", &at)?
+                    .iter()
+                    .enumerate()
+                    .map(|(j, c)| read_clip(c, &format!("{at}.clips[{j}]"), legacy))
+                    .collect::<Result<Vec<_>, _>>()?;
+                // A take's clips have no ids: commands name a take by its track and number.
+                let clips = clips.into_iter().map(|c| Clip { id: ClipId::NONE, ..c }).collect();
+                takes.push(TakeLane {
+                    track: TrackId(whole(take, "track", &at)?),
+                    name: text(take, "name", &at)?,
+                    clips,
+                    color: read_color(take.get("color"), &at)?,
+                });
+            }
+            let mut arrangement = Arrangement { lanes, markers: markers.into(), takes };
+            arrangement.sort_markers();
+            arrangement
+        }
+    };
+    Ok(arrangement)
 }
 
 #[cfg(test)]

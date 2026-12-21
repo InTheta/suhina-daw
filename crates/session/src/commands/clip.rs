@@ -34,15 +34,49 @@ fn capture_version(s: &mut Session, params: &Value) -> Result<Value, CommandErro
         return Err("Return to Current and stop recording before capturing".into());
     }
     let index = version_slot(params)?;
-    let slot = s.versions.get_mut(index).ok_or("Missing slot")?;
-    if slot.is_some() && params["replace"] != true {
+    if s.version_bytes(index).is_some() && params["replace"] != true {
         return Err("Slot occupied. Confirm replacement first".into());
     }
-    *slot = Some(Box::new(s.project.clone()));
+    let timeline = &s.project.arrangement;
+    let count: usize = timeline.lanes.iter().map(|l| l.clips.len()).sum();
+    let mut data = (count as u64).to_le_bytes().to_vec();
+    serde_json::to_writer(&mut data, &suhina_project_file::arrangement_value(timeline)).map_err(|e| e.to_string())?;
+    let key = if index == 0 { "A" } else { "B" };
+    let format = "pressure.arrangement.v1";
+    s.project.extensions.0.retain(|e| e.format != format || e.key != key);
+    s.project.extensions.0.push(suhina_model::Extension { format: format.into(), key: key.into(), data });
+    Ok(version_status(s))
+}
+
+fn version_project(s: &mut Session, index: usize) -> Result<suhina_model::Project, CommandError> {
+    let bytes = s.version_bytes(index).ok_or("Capture this slot first")?;
+    if s.versions.get(index).and_then(Option::as_ref).is_none_or(|c| c.bytes != bytes) {
+        let data: Value =
+            serde_json::from_slice(bytes.get(8..).ok_or("Incomplete arrangement")?).map_err(|e| e.to_string())?;
+        if !data["lanes"].is_array() {
+            return Err("Invalid arrangement".into());
+        }
+        let timeline = suhina_project_file::arrangement_from_value(&data).map_err(|e| e.to_string())?;
+        let cache = Box::new(crate::VersionCache { bytes: bytes.to_vec(), timeline });
+        *s.versions.get_mut(index).ok_or("Unknown slot")? = Some(cache);
+    }
+    let mut preview = s.project.clone();
+    preview.arrangement.clone_from(&s.versions.get(index).and_then(Option::as_ref).ok_or("Missing slot")?.timeline);
+    preview.assign_ids().map_err(|e| e.to_string())?;
+    preview.validate().map_err(|_| "This version no longer matches the project tracks or clips")?;
+    Ok(preview)
+}
+
+fn restore_version(s: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if s.is_recording() || s.take_solo().is_some() {
+        return Err("End recording or take solo first".into());
+    }
+    s.project = version_project(s, version_slot(params)?)?;
     Ok(version_status(s))
 }
 
 fn audition_version(s: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    s.player_mut()?;
     if params["slot"] == "Current" {
         s.end_comparison()?;
         return Ok(version_status(s));
@@ -51,12 +85,7 @@ fn audition_version(s: &mut Session, params: &Value) -> Result<Value, CommandErr
     if s.is_recording() || s.take_solo().is_some() || (s.comparing_mix() && s.heard_version.is_none()) {
         return Err("End recording, take solo or the mix preview first".into());
     }
-    let p = s.versions.get(index).and_then(Option::as_deref).ok_or("Capture this slot first")?;
-    if p.tracks != s.project.tracks || p.contents != s.project.contents || p.launcher != s.project.launcher {
-        return Err("Tracks, shared clips or Launcher changed. Capture again before comparing".into());
-    }
-    let mut preview = s.project.clone();
-    preview.arrangement.clone_from(&p.arrangement);
+    let preview = version_project(s, index)?;
     s.player_mut()?.update(&preview)?;
     s.sync.comparing = true;
     s.heard_version = Some(index);
@@ -66,13 +95,21 @@ fn audition_version(s: &mut Session, params: &Value) -> Result<Value, CommandErr
 pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "arrangement.captureVersion",
-        label: "Keep the current arrangement in A or B in this tab until it closes",
+        label: "Save the current arrangement in project slot A or B",
         params: &[
             param("slot", ParamType::Text, "A or B"),
             optional("replace", ParamType::Bool, "Replace an occupied slot"),
         ],
-        kind: CommandKind::TRANSPORT,
+        kind: CommandKind::EDIT,
         run: capture_version,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
+        id: "arrangement.restoreVersion",
+        label: "Restore A or B to the editable arrangement in one undo step",
+        params: &[param("slot", ParamType::Text, "A or B")],
+        kind: CommandKind::EDIT,
+        run: restore_version,
         policy: Policy::DEFAULT,
     },
     CommandSpec {

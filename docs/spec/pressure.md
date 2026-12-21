@@ -100,16 +100,24 @@ session approval. File write permissions still apply independently.
 
 ## Arrangement versions in Pressure
 
-Open the F10 Mix engineer and capture A before editing. Split, move or trim clips,
-then capture B. During playback select A or B to hear that arrangement at the
-current transport position. The engine schedules a short graph transition.
-Return to Current or close the panel to leave the preview. Save and export
-always use Current. The two captures live in this tab only and disappear when
-it closes. Replace overwrites a slot.
+In the F10 Mix engineer, capture A before editing. Split, move or trim clips,
+then capture B. Save the project to keep both versions. The two slots live in
+the native project extensions. Each stores the timeline, including take lanes
+and markers. Both use the current mixer, tempo map and shared source content.
+They do not duplicate audio. Removing a referenced track or clip source can
+make a version unavailable. The editor validates the timeline before use.
 
-MCP clients can call `arrangement.captureVersion` with `slot` A or B (and
-`replace` true for an occupied slot), read `arrangement.versions` for clip counts
-and the active preview, and call `arrangement.auditionVersion` with A, B or
-Current. Use the same project ID throughout. Changes to tracks, shared clip
-content or Launcher slots require a fresh capture. Stop recording and end
-other mix previews before comparing.
+Select A or B to hear it at the running transport position. The engine schedules
+a graph transition, allowing about 80 ms of lead time for audio that requires
+preparation. Return to Current or hide the panel to leave the preview. Save and
+export use Current. Restore makes the auditioned timeline editable and returns
+to Current. Undo reverses capture, replacement or restoration. Switching the
+preview leaves the edit history alone.
+
+For MCP, use the explicit project ID from `project.list` for each command.
+Call `arrangement.captureVersion` with `slot` A or B and set `replace` to true
+only when replacing a capture. Read `arrangement.versions` for clip counts and
+the selected preview. Call `arrangement.auditionVersion` with A, B or Current
+during playback, or `arrangement.restoreVersion` with A or B to edit a version.
+Use `project.save` to persist changes. Stop recording and end any mix preview
+before comparing.
