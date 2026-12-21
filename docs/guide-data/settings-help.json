@@ -25,7 +25,7 @@
     "summary": "Choose whether another project opens in a new tab or replaces the active project."
   },
   "Projects/Projects/at_start": {
-    "sourceFingerprint": "f0b67c8f469e4bca4d343af350351df4b9cba1752c4c8d49da4b2b8f22bc1342",
+    "sourceFingerprint": "402c301640c663e14b718be02a0f4bc6de0e8d182e5162a430de4271aa7e1fcd",
     "summary": "Choose what opens when Suhina starts without a project file.",
     "description": "This controls the first screen when no project is supplied at launch. A template is a saved starting project that Suhina copies into a new, unsaved project. If no start template is chosen or its file is missing, Suhina shows the start panel with an explanation; if there is no last project recorded, it also leaves you on the panel.",
     "options": [
@@ -44,6 +44,10 @@
       {
         "name": "Last",
         "description": "Request the project most recently opened or saved, rather than make a new project."
+      },
+      {
+        "name": "Tabs",
+        "description": "Reopen saved projects from the last session with their positions and zoom levels. Save new projects before closing to include them."
       }
     ],
     "whenToChange": "Choose Template if you begin most songs with the same instruments and routing. Choose Panel if you usually choose between several projects.",
@@ -51,7 +55,8 @@
       "crates/ui/src/settings/settings_rows.rs",
       "crates/ui/src/settings.rs",
       "crates/ui/src/app.rs",
-      "docs/spec/ui-settings.md"
+      "docs/spec/ui-settings.md",
+      "apps/suhina/src/main.rs"
     ]
   },
   "Projects/Projects/projects_folder": {
@@ -2424,6 +2429,27 @@
       "docs/spec/ui-settings.md"
     ]
   },
+  "Appearance/Window/view_switch": {
+    "sourceFingerprint": "a879176db238156fc31423cc8b2e6d984d32595bb6cc4cbeb32718ff1b6f1bf8",
+    "description": "Choose how the control bar shows Launcher and Arrangement. Icons is the default. Tab switches views with either choice.",
+    "whenToChange": "Choose Icons to leave more room for other controls on a narrow screen. Choose Text to keep both view names visible.",
+    "options": [
+      {
+        "name": "Text",
+        "description": "Show the Launcher and Arrangement labels."
+      },
+      {
+        "name": "Icons",
+        "description": "Show a grid for Launcher and staggered clips for Arrangement. Hover over either icon to see its name."
+      }
+    ],
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings/view_settings.rs",
+      "crates/ui/src/app/control_bar.rs",
+      "docs/spec/ui-settings.md"
+    ]
+  },
   "Appearance/Waveforms/waveform_scale": {
     "sourceFingerprint": "a71903cd82a5e3e93583145832836758038280ecabf9daa2c7e4588eac516d19",
     "summary": "Draw waveform levels linearly or emphasize quiet details with a decibel scale.",
@@ -2729,6 +2755,26 @@
       "crates/ui/src/settings.rs",
       "docs/decisions/0028-mcp-in-the-running-app.md",
       "apps/suhina/src/main.rs"
+    ]
+  },
+  "Agents/Agents/trust_local_codex": {
+    "sourceFingerprint": "b9c8895f0eb5056e4aba828c4f72be26896155babfdfe03d95d51660c60928ba",
+    "description": "Allow the verified local Windows Codex app to connect to open projects without a new prompt when agent access is enabled. Other clients still need approval.",
+    "whenToChange": "Enable this on a trusted Windows account if you regularly edit projects with Codex.",
+    "options": [
+      {
+        "name": "Off",
+        "description": "Keep normal connection approval. This is the default."
+      },
+      {
+        "name": "On",
+        "description": "Remember approval for verified local Codex connections across restarts."
+      }
+    ],
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings.rs",
+      "crates/ui/src/app.rs"
     ]
   },
   "Agents/MCP write permissions/mcp_project_folder": {

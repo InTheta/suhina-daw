@@ -39,7 +39,7 @@
       "keys": [
         "at_start"
       ],
-      "sourceFingerprint": "f0b67c8f469e4bca4d343af350351df4b9cba1752c4c8d49da4b2b8f22bc1342",
+      "sourceFingerprint": "402c301640c663e14b718be02a0f4bc6de0e8d182e5162a430de4271aa7e1fcd",
       "helpStatus": "reviewed",
       "description": "This controls the first screen when no project is supplied at launch. A template is a saved starting project that Suhina copies into a new, unsaved project. If no start template is chosen or its file is missing, Suhina shows the start panel with an explanation; if there is no last project recorded, it also leaves you on the panel.",
       "options": [
@@ -58,6 +58,10 @@
         {
           "name": "Last",
           "description": "Request the project most recently opened or saved, rather than make a new project."
+        },
+        {
+          "name": "Tabs",
+          "description": "Reopen saved projects from the last session with their positions and zoom levels. Save new projects before closing to include them."
         }
       ],
       "whenToChange": "Choose Template if you begin most songs with the same instruments and routing. Choose Panel if you usually choose between several projects.",
@@ -3011,6 +3015,31 @@
       "workInProgress": false
     },
     {
+      "id": "Appearance/Window/view_switch",
+      "page": "Appearance",
+      "section": "Window",
+      "name": "View switch",
+      "note": "Show Launcher and Arrangement as text or compact icons in the control bar",
+      "keys": [
+        "view_switch"
+      ],
+      "sourceFingerprint": "a879176db238156fc31423cc8b2e6d984d32595bb6cc4cbeb32718ff1b6f1bf8",
+      "helpStatus": "reviewed",
+      "description": "Choose how the control bar shows Launcher and Arrangement. Icons is the default. Tab switches views with either choice.",
+      "options": [
+        {
+          "name": "Text",
+          "description": "Show the Launcher and Arrangement labels."
+        },
+        {
+          "name": "Icons",
+          "description": "Show a grid for Launcher and staggered clips for Arrangement. Hover over either icon to see its name."
+        }
+      ],
+      "whenToChange": "Choose Icons to leave more room for other controls on a narrow screen. Choose Text to keep both view names visible.",
+      "workInProgress": false
+    },
+    {
       "id": "Appearance/Window/menu_bar",
       "page": "Appearance",
       "section": "Window",
@@ -3381,6 +3410,31 @@
         }
       ],
       "whenToChange": "Turn this on when you want an assistant to work in the project you are viewing, then approve the intended connection in Suhina.",
+      "workInProgress": false
+    },
+    {
+      "id": "Agents/Agents/trust_local_codex",
+      "page": "Agents",
+      "section": "Agents",
+      "name": "Always allow Codex",
+      "note": "Let the verified Windows Codex app connect without asking each time",
+      "keys": [
+        "trust_local_codex"
+      ],
+      "sourceFingerprint": "b9c8895f0eb5056e4aba828c4f72be26896155babfdfe03d95d51660c60928ba",
+      "helpStatus": "reviewed",
+      "description": "Allow the verified local Windows Codex app to connect to open projects without a new prompt when agent access is enabled. Other clients still need approval.",
+      "options": [
+        {
+          "name": "Off",
+          "description": "Keep normal connection approval. This is the default."
+        },
+        {
+          "name": "On",
+          "description": "Remember approval for verified local Codex connections across restarts."
+        }
+      ],
+      "whenToChange": "Enable this on a trusted Windows account if you regularly edit projects with Codex.",
       "workInProgress": false
     },
     {
