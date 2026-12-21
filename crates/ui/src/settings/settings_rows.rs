@@ -1172,6 +1172,14 @@ pub(crate) static ROWS: &[Entry] = &[
     row(
         Page::Appearance,
         "Window",
+        "View switch",
+        "Show Launcher and Arrangement as text or compact icons in the control bar",
+        &["view_switch"],
+        |cx, r| cx.choose(r, &[("Text", false), ("Icons", true)], |s| &mut s.view.view_icons),
+    ),
+    row(
+        Page::Appearance,
+        "Window",
         "Menu bar in window",
         "The menus show at the top of the window, and on macOS in the screen's menu bar too",
         &["menu_bar"],
@@ -1338,7 +1346,7 @@ pub(crate) static ROWS: &[Entry] = &[
         Page::Agents,
         "Agents",
         "Always allow Codex",
-        "Skip prompts for the verified Windows Codex app. Turn off to ask again on new connections.",
+        "Let the verified Windows Codex app connect without asking each time",
         &["trust_local_codex"],
         |cx, r| cx.on_off(r, |s| &mut s.trust_local_codex),
     ),
