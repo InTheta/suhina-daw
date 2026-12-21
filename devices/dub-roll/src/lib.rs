@@ -132,8 +132,9 @@ impl Device for DubRoll {
         let smooth = 1. - (-1. / (self.rate * 0.008)).exp();
         let top = 1. - (-std::f64::consts::TAU * 4200. / self.rate).exp();
         let bass = 1. - (-std::f64::consts::TAU * 170. / self.rate).exp();
-        for (i, frame) in buf.chunks_exact_mut(2).enumerate() {
-            let dry = [frame[0], frame[1]];
+        for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            // Keep bad samples out of the held loop, filter state and feedback delay.
+            let dry = frame.map(|x| if x.is_finite() { x } else { 0.0 });
             let hold = p[0] >= 0.5 && self.filled > 0;
             let len = n.min(self.filled).max(1);
             let back = (p[3] * (4. * beat).min(self.filled.saturating_sub(len) as f64)).round() as usize;
@@ -193,6 +194,20 @@ impl Device for DubRoll {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_audio_cannot_poison_held_audio_or_echoes() {
+        let mut fx = DubRoll::with_rate(48000.).unwrap();
+        let ctx = ProcessContext::default();
+        fx.set_param(9, 1.);
+        let mut input = [f32::NAN, 0.25, f32::INFINITY, f32::NEG_INFINITY];
+        fx.process(&ctx, &mut input);
+        assert_eq!(input, [0., 0.25, 0., 0.]);
+        fx.set_param(0, 1.);
+        let mut tail = vec![0.; 48000];
+        fx.process(&ctx, &mut tail);
+        assert!(tail.iter().all(|x| x.is_finite()));
+    }
+
     #[test]
     fn straight_and_triplet_hold_repeat_the_frozen_input() {
         for (triplet, frames) in [(false, 12000), (true, 8000)] {

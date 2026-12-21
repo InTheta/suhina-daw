@@ -4318,10 +4318,10 @@ impl App {
         }
         if pressure::visible(ui.ctx()) {
             let id = self.projects.active().map(|p| p.0);
-            if let Ok(session) = self.projects.session_mut(None) {
-                if self.engineer.draw(ui, session, id, &mut self.browser.drag) {
-                    self.revision += 1;
-                }
+            if let Ok(session) = self.projects.session_mut(None)
+                && self.engineer.draw(ui, session, id, &mut self.browser.drag)
+            {
+                self.revision += 1;
             }
         }
         // The window is one grid (#1370): the bars, the lines over and under the views, the notice
