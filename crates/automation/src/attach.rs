@@ -196,20 +196,179 @@ pub async fn attach_stdio(folder: &std::path::Path) -> Result<(), String> {
         }
         Err(e) => return Err(format!("could not reach Suhina: {e}")),
     };
-    let (mut from_app, mut to_app) = tokio::io::split(stream);
-    let requests = async {
-        let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut to_app).await;
-        let _ = to_app.shutdown().await;
-    };
-    let answers = async {
-        let _ = tokio::io::copy(&mut from_app, &mut tokio::io::stdout()).await;
-    };
-    // The client closing stdin, or the app ending the connection, ends the bridge.
-    tokio::select! {
-        () = requests => {}
-        () = answers => {}
+    run_bridge(&key, stream, tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+async fn run_bridge(
+    key: &str,
+    stream: Box<dyn Stream>,
+    input: impl tokio::io::AsyncRead + Unpin,
+    mut output: impl tokio::io::AsyncWrite + Unpin,
+) -> Result<(), String> {
+    // Keep the client connection alive across a desktop restart. Only a fresh tab listing
+    // can reconnect. A lost edit may already have run, so never send it a second time.
+    let mut input = BufReader::new(input).lines();
+    let mut init = None;
+    let mut pending: Vec<Value> = Vec::new();
+    let mut pipe = Some(BufReader::new(stream));
+    let mut answer = Vec::new();
+    let mut listing: Option<Value> = None;
+    loop {
+        tokio::select! {
+            biased;
+            read = async {
+                match pipe.as_mut() {
+                    Some(reader) => reader.read_until(b'\n', &mut answer).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if !matches!(read, Ok(n) if n > 0) {
+                    pipe = None;
+                    answer.clear();
+                    listing = None;
+                    for id in pending.drain(..) {
+                        offline(&mut output, &id).await?;
+                    }
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_slice::<Value>(&answer)
+                    && let Some(id) = v.get("id").filter(|_| v.get("method").is_none())
+                {
+                    pending.retain(|p| p != id);
+                    if listing.as_ref() == Some(id) {
+                        if v.get("result").is_none() || v["result"]["isError"] == true {
+                            pipe = None;
+                        }
+                        listing = None;
+                    }
+                }
+                output.write_all(&answer).await.map_err(|e| e.to_string())?;
+                output.flush().await.map_err(|e| e.to_string())?;
+                answer.clear();
+            }
+            next = input.next_line() => {
+                let Some(mut line) = next.map_err(|e| e.to_string())? else { return Ok(()) };
+                let v = serde_json::from_str::<Value>(&line).unwrap_or_default();
+                line.push('\n');
+                if v["method"] == "initialize" && init.is_none() {
+                    init = Some(line.clone());
+                }
+                let id = v.get("id").filter(|_| v.get("method").is_some());
+                if pipe.is_none() || listing.is_some() {
+                    let Some(id) = id else { continue };
+                    if pipe.is_none() && fresh_list(&v) && let Some(greeting) = &init
+                        && let Ok(Ok(reader)) = tokio::time::timeout(Duration::from_secs(5), reconnect(key, greeting)).await
+                    {
+                        pipe = Some(reader);
+                        listing = Some(id.clone());
+                    } else {
+                        offline(&mut output, id).await?;
+                        continue;
+                    }
+                }
+                if let Some(id) = id {
+                    pending.push(id.clone());
+                }
+                if let Some(reader) = pipe.as_mut()
+                    && reader.get_mut().write_all(line.as_bytes()).await.is_err()
+                {
+                    pipe = None;
+                    listing = None;
+                    answer.clear();
+                    for id in pending.drain(..) {
+                        offline(&mut output, &id).await?;
+                    }
+                }
+            }
+        }
     }
-    Ok(())
+}
+
+fn fresh_list(v: &Value) -> bool {
+    v["method"] == "tools/call"
+        && v["params"]["name"] == "command_run"
+        && v["params"]["arguments"]["id"] == "project.list"
+}
+
+async fn offline(output: &mut (impl tokio::io::AsyncWrite + Unpin), id: &Value) -> Result<(), String> {
+    let reply = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,
+        "message":"Pressure disconnected. An interrupted edit may have run. Call project.list to reconnect and check tab IDs before editing."}});
+    output.write_all(format!("{reply}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    output.flush().await.map_err(|e| e.to_string())
+}
+
+async fn reconnect(key: &str, init: &str) -> io::Result<BufReader<Box<dyn Stream>>> {
+    let mut reader = BufReader::new(endpoint::connect(key, Endpoint::Mcp).await?);
+    reader.get_mut().write_all(init.as_bytes()).await?;
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+    let response: Value = serde_json::from_str(&line)?;
+    if response.get("result").is_none() {
+        return Err(io::Error::other("new session did not initialize"));
+    }
+    reader.get_mut().write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n").await?;
+    Ok(reader)
+}
+
+#[test]
+fn disconnected_edits_are_not_replayed_on_a_new_session() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let key = format!("restore-{}", std::process::id());
+        let mut listener = Listener::bind(&key, Endpoint::Mcp).unwrap();
+        let (old, old_server) = tokio::io::duplex(4096);
+        let (client, bridge) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(bridge);
+        let task = run_bridge(&key, Box::new(old), read, write);
+        let scenario = async {
+            let (read, mut send) = tokio::io::split(client);
+            let mut replies = BufReader::new(read).lines();
+            let mut old = BufReader::new(old_server).lines();
+            let init = r#"{"id":1,"method":"initialize","params":{}}"#;
+            let edit =
+                r#"{"id":2,"method":"tools/call","params":{"name":"command_run","arguments":{"id":"project.save"}}}"#;
+            send.write_all(format!("{init}\n{edit}\n").as_bytes()).await.unwrap();
+            assert_eq!(old.next_line().await.unwrap().unwrap(), init);
+            assert_eq!(old.next_line().await.unwrap().unwrap(), edit);
+            drop(old);
+            for _ in 0..2 {
+                assert!(replies.next_line().await.unwrap().unwrap().contains("-32001"));
+            }
+            send.write_all(format!("{edit}\n").as_bytes()).await.unwrap();
+            assert!(replies.next_line().await.unwrap().unwrap().contains("-32001"));
+            let list =
+                r#"{"id":3,"method":"tools/call","params":{"name":"command_run","arguments":{"id":"project.list"}}}"#;
+            send.write_all(format!("{list}\n").as_bytes()).await.unwrap();
+            let mut new = BufReader::new(listener.accept().await.unwrap());
+            let mut hello = String::new();
+            new.read_line(&mut hello).await.unwrap();
+            assert_eq!(hello.trim(), init);
+            new.get_mut().write_all(b"{\"id\":1,\"result\":{}}\n").await.unwrap();
+            let (server, mut reply) = tokio::io::split(new);
+            let mut requests = BufReader::new(server).lines();
+            assert!(requests.next_line().await.unwrap().unwrap().contains("notifications/initialized"));
+            assert_eq!(requests.next_line().await.unwrap().unwrap(), list);
+            reply.write_all(b"{\"id\":3,\"result\":{}}\n").await.unwrap();
+            assert!(replies.next_line().await.unwrap().unwrap().contains("\"id\":3"));
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (result, ()) = tokio::join!(task, scenario);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
+fn reconnect_requires_a_single_fresh_project_list() {
+    let mut request = json!({"method":"tools/call","params":{"name":"command_run","arguments":{"id":"project.list"}}});
+    assert!(fresh_list(&request));
+    request["params"]["name"] = json!("command_batch");
+    assert!(!fresh_list(&request));
+    request["params"]["name"] = json!("command_run");
+    request["params"]["arguments"]["id"] = json!("project.save");
+    assert!(!fresh_list(&request));
 }
 
 /// The app's endpoints, owned by the window.
