@@ -3745,6 +3745,59 @@ fn a_clicked_header_s_outline_does_not_flicker() {
 
 /// The loop brace's right-click menu, drawn with the kit's rows, turns looping off and on (#1688).
 #[test]
+fn double_clicking_the_brace_disables_the_loop_and_keeps_the_range() {
+    let mut h = window_with_step(demo_app(), 1.0 / 60.0);
+    h.get_by_label("Arrangement view").click();
+    h.run();
+    h.state_mut().run(&Action::new("transport.setLoop", json!({ "start": 4.0, "end": 12.0, "enabled": true })));
+    h.run();
+    let row = h.get_by_label("Loop brace").rect();
+    let at = egui::pos2(row.left() + 64.0, row.center().y);
+    double_click_at(&mut h, at);
+    h.run();
+    let transport = &h.state().session().unwrap().project().transport;
+    assert!(!transport.loop_enabled);
+    assert_eq!(transport.loop_range.map(|r| (r.start, r.end)), Some((4.0, 12.0)));
+}
+
+#[test]
+fn double_click_and_ruler_menu_fit_the_same_song() {
+    let mut h = window_with_step(demo_app(), 1.0 / 60.0);
+    h.get_by_label("Arrangement view").click();
+    h.run();
+    let ruler = h.get_by_label("Ruler").rect();
+    let label = "Clip Beat A on Drums at bar 1";
+    let initial = h.get_by_label(label).rect();
+    let at = ruler.center();
+    double_click_at(&mut h, at);
+    h.run();
+    let fitted = h.get_by_label(label).rect();
+    assert_ne!(initial.width(), fitted.width());
+    h.drag_at(at);
+    h.hover_at(at + egui::vec2(0.0, 65.0));
+    h.run();
+    h.drop_at(at + egui::vec2(0.0, 65.0));
+    h.run();
+    h.get_by_label("Ruler").click_secondary();
+    h.run();
+    h.get_by_label("Show all clips").click();
+    h.run();
+    assert_eq!(h.get_by_label(label).rect().x_range(), fitted.x_range());
+}
+
+#[test]
+fn elapsed_time_is_below_the_tracks_and_shows_clock_labels() {
+    let h = arrangement_app();
+    let strip = h.get_by_label("Elapsed time").rect();
+    let ruler = h.get_by_label("Ruler").rect();
+    assert!(strip.top() > ruler.bottom());
+    assert!(h.output().shapes.iter().any(|item| {
+        matches!(&item.shape, egui::Shape::Text(t)
+            if t.galley.text().contains("0:00") && strip.contains(t.visual_bounding_rect().center()))
+    }));
+}
+
+#[test]
 fn the_loop_braces_menu_turns_looping_off_and_on() {
     let mut harness = arrangement_with_a_clicked_loop_brace();
     let enabled = |h: &Harness<'static, App>| h.state().session().is_some_and(|s| s.project().transport.loop_enabled);

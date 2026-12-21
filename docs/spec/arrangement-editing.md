@@ -63,6 +63,15 @@ notes are left out. Each pair has the track, the shared span (`start`, `end`, in
 there were more. ARA's first version refuses such overlaps for the clips it edits
 ([ADR 0033](../decisions/0033-ara-hosting.md)); ordinary stacking is unaffected.
 
+## Elapsed time
+
+When the arrangement has more than 180 points of height and a tempo map, a clock ruler
+below the tracks shares the bar ruler's horizontal scroll and zoom. Its ticks follow the tempo
+map, including ramps. The readout follows playback or the start position, and follows the
+pointer over the ticks. Hours appear after an hour, and the detailed readout includes
+milliseconds. The project length appears alongside the position when there is room.
+Hover for both values. The clock ruler never seeks or changes the selection.
+
 ## One drag at a time
 
 The view runs one drag at a time (#1158): a clip moved, a clip's edge, a fade or its curve, a clip's
@@ -380,6 +389,8 @@ A drag with Shift, in a lane or on the ruler, goes on from the time selection th
 not on whole clips. It is made by:
 
 - a drag from an empty spot of a lane (the rectangle's tracks and beats);
+- double-click the ruler or right-click and choose **Show all clips** to fit the song horizontally.
+  During playback a single click waits for the double-click interval before seeking.
 - a sideways drag on the ruler selects that time over every track. A vertical drag instead zooms
   around the beat at the press, down to zoom in and up to zoom out. The first direction holds
   until release, so zooming leaves the selection and play start alone;
@@ -904,7 +915,7 @@ uses (Alt held: free) and turns looping on. Dragging within 10 px of an end of t
 third of its width, so a short brace keeps a middle), moves that end, and the pointer is a two-way arrow there; dragging its middle moves the whole
 region, keeping its length, and the pointer is the four-way move arrow there. A
 click on the brace selects its span in time over every track (a click beside it does nothing);
-it never turns looping on or off. While a drag moves the brace or an end of it, the time selection
+a double-click turns looping off and keeps the brace in place. While a drag moves the brace or an end of it, the time selection
 follows it, on the tracks the selection is on (the selected tracks, with none). A click on the
 brace and a drag that moves it also take the play start marker to the loop's start, as a time
 selection made on the ruler takes it to its start, so the next play and a paste (Ctrl+V) begin

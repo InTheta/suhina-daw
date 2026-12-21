@@ -472,6 +472,9 @@ fn a_theme_s_padding_gap_and_display_move_and_hide_the_modules() {
 #[test]
 fn the_transport_stays_in_the_middle_and_a_narrow_toolbar_gives_way() {
     let mut harness = native_bar();
+    // These layout thresholds are for the wider text switch.
+    harness.state_mut().app.settings.view.view_icons = false;
+    harness.run();
     let middle = |harness: &Harness<'static, Fixture>| {
         let play = harness.get_by_label("Play").rect();
         let bar = harness.ctx.content_rect().shrink(8.0);
@@ -581,6 +584,9 @@ fn a_tempo_drag_is_dropped_when_its_field_goes_away() {
 #[test]
 fn the_view_underline_is_cut_with_its_group() {
     let mut harness = native_bar();
+    // These layout thresholds are for the wider text switch.
+    harness.state_mut().app.settings.view.view_icons = false;
+    harness.run();
     let css = |css: &str| skin::Skin { css: Some(std::sync::Arc::from(css)), ..Default::default() };
     // The clip of the one-point-high line under the shown view's name.
     let clip_of_underline = |harness: &Harness<'static, Fixture>| {
