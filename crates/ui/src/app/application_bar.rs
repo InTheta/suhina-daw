@@ -37,8 +37,14 @@ pub(super) fn show(
         .on_hover_text("Show or hide the mix engineer (F10)");
     let fill = if response.hovered() { [193, 250, 204] } else { [160, 228, 177] };
     ui.painter().rect_filled(button, 4.0, egui::Color32::from_rgb(fill[0], fill[1], fill[2]));
-    widgets::text_in(ui.painter(), button, Align2::CENTER_CENTER, "AI   F10", theme::ui_font(theme::TEXT),
-        egui::Color32::from_rgb(18, 36, 27));
+    widgets::text_in(
+        ui.painter(),
+        button,
+        Align2::CENTER_CENTER,
+        "AI   F10",
+        theme::ui_font(theme::TEXT),
+        egui::Color32::from_rgb(18, 36, 27),
+    );
     if response.clicked() {
         super::pressure::toggle(ui.ctx());
     }

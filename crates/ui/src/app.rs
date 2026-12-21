@@ -4299,7 +4299,11 @@ impl App {
                     bar_box(ui, &bar, egui::CornerRadius::ZERO);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(ui.max_rect()), |ui| {
                         application_bar::show(
-                            ui, &bar, self.settings.view, &project_info, &timing,
+                            ui,
+                            &bar,
+                            self.settings.view,
+                            &project_info,
+                            &timing,
                             self.session().and_then(|session| session.source()),
                         )
                     })

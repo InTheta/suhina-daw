@@ -65,8 +65,8 @@ use interprocess::local_socket::{
 /// Whether a wait for a plug-in's answer failed in the operating system (#1256).
 pub use suhina_ipc::a_wait_failed;
 pub use suhina_ipc::{
-    AudioSource, Event, EventKind, MAX_EVENTS, Outcome, keys_to_engine, over_break_lab, pointer_on_screen, set_keys_to_engine,
-    take_keyboard_back,
+    AudioSource, Event, EventKind, MAX_EVENTS, Outcome, keys_to_engine, over_break_lab, pointer_on_screen,
+    set_keys_to_engine, take_keyboard_back,
 };
 use suhina_ipc::{IpcError, Link};
 
