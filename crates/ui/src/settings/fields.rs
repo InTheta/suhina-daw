@@ -164,6 +164,7 @@ pub(super) const FIELDS: &[Field] = &[
                 AtStart::Blank => "blank",
                 AtStart::Template => "template",
                 AtStart::Last => "last",
+                AtStart::Tabs => "tabs",
             }
             .to_string()
         },
@@ -174,6 +175,7 @@ pub(super) const FIELDS: &[Field] = &[
                 "blank" => AtStart::Blank,
                 "template" => AtStart::Template,
                 "last" => AtStart::Last,
+                "tabs" => AtStart::Tabs,
                 _ => return false,
             };
             true

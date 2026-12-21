@@ -571,6 +571,7 @@ pub struct App {
     /// The window is closing: the projects being let go of and since when; it closes once they
     /// are, or after [`QUIT_WAIT`].
     quitting: Option<(std::time::Instant, LettingGo)>,
+    tabs_before_quit: Option<Value>,
     /// The active project's missing audio files, their bar and panel.
     missing: crate::app::missing_files::MissingFiles,
     remember_choice: bool,
@@ -977,6 +978,7 @@ impl App {
             quit_after_source_editor: false,
             actions_settle: None,
             quitting: None,
+            tabs_before_quit: None,
             missing: crate::app::missing_files::MissingFiles::default(),
             remember_choice: false,
             player_request: None,
@@ -1550,6 +1552,9 @@ impl App {
         self.quit_after_source_editor = false;
         // Embedded plug-in editors are windows of their own and would cover the dialog.
         self.place_editors(&[]);
+        if self.settings.at_start == crate::settings::AtStart::Tabs {
+            self.tabs_before_quit = Some(self.tab_snapshot());
+        }
         self.quitting = Some((std::time::Instant::now(), self.projects.let_go_all()));
         ctx.request_repaint();
     }
@@ -2232,6 +2237,7 @@ impl App {
                     "No template is chosen to start from (Settings › Projects and backups › Startup template)".into(),
                 ),
             },
+            AtStart::Tabs => None,
             AtStart::Last => match last {
                 Some(path) => {
                     self.request_open(path);
@@ -3923,6 +3929,10 @@ impl App {
         // `lane_height` does not describe.
         let vertical_zoom = self.selected_track().map(|track| self.arrangement.row_height(track)).unwrap_or(0.0);
         if let Ok(session) = self.projects.session_mut(None) {
+            if let Some(player) = session.player() {
+                let monitor = player.monitor();
+                self.arrangement.tab_beat = Some(if monitor.running() { monitor.beat() } else { monitor.start_beat() });
+            }
             session.set_arrangement_shown(self.shown == View::Arrangement);
             session.set_arrangement_zoom(self.arrangement.beat_width, vertical_zoom);
         }
@@ -4532,7 +4542,10 @@ impl App {
                 && let Some((track, clip)) = self.arrangement.dragged_clip()
                 && ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())
                 && ui.input(|i| i.viewport().inner_rect.is_some())
-                && suhina_plugins::over_break_lab()
+                && (suhina_plugins::over_break_lab()
+                    || (cfg!(any(windows, target_os = "macos"))
+                        && ui
+                            .input(|i| i.pointer.primary_down() && i.modifiers.is_none() && i.key_down(egui::Key::F4))))
             {
                 self.arrangement.cancel_clip_drag();
                 ui.ctx().stop_dragging();

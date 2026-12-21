@@ -465,13 +465,13 @@ impl Session {
                 LaneData::Audio(a) => Some(a),
                 LaneData::Notes(_) => None,
             })
-            .ok_or("Drag an audio clip into Break Lab")?;
+            .ok_or("Choose an audio clip for WAV transfer")?;
         if !self.audio().files.contains_key(audio.pool_key().as_ref()) {
             return Err("Missing clip audio".into());
         }
         let seconds = 60.0 * clip.length / p.transport.tempo_bpm;
         if !(0.05..=20.0).contains(&seconds) {
-            return Err("Break Lab accepts 0.05–20 seconds. Split the clip first, then drag the section.".into());
+            return Err("WAV transfer accepts 0.05–20 seconds. Split the clip first, then drag the section.".into());
         }
         let mut single = clip.clone();
         single.enabled = true;

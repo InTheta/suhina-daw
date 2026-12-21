@@ -537,6 +537,11 @@ impl eframe::App for Window {
         // Each step of the end, with its time, so a trace says which one a slow quit waits on
         // (#823).
         suhina_plugins::trace!("quit: on_exit");
+        if self.app.settings().at_start == suhina_ui::settings::AtStart::Tabs
+            && let Err(error) = save_file("last-tabs.json", &self.app.tab_snapshot().to_string())
+        {
+            suhina_plugins::trace!("cannot save tab positions: {error}");
+        }
         let finished_in_time = self.app.finish_backups();
         suhina_plugins::trace!("quit: backups written ({finished_in_time}) at {:?}", started.elapsed());
         let let_go_in_time = self.app.let_go_of_projects();
@@ -818,7 +823,9 @@ impl Window {
         match source {
             // What Settings › Projects and backups › Startup project says; the last project is the newest recent one.
             Source::Nothing if finder.files.is_empty() => {
-                self.app.open_at_start(self.recent.existing().into_iter().next());
+                if self.app.settings().at_start != suhina_ui::settings::AtStart::Tabs || !self.restore_saved_tabs() {
+                    self.app.open_at_start(self.recent.existing().into_iter().next());
+                }
             }
             Source::Nothing => {}
             Source::Demo => {
@@ -830,6 +837,39 @@ impl Window {
             Source::Als(path) => self.open(&path, OpenAs::NewTab),
         }
         self.open_taken(finder);
+    }
+
+    fn restore_saved_tabs(&mut self) -> bool {
+        let Some(snapshot) = data_dir().and_then(|dir| read_tab_snapshot(&dir.join("last-tabs.json"))) else {
+            return false;
+        };
+        let Some(tabs) = snapshot["tabs"].as_array() else { return false };
+        let mut active = None;
+        let mut opened = 0;
+        for tab in tabs {
+            let Some(path) = tab["path"].as_str().map(Path::new).filter(|p| {
+                p.is_absolute() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("suhina")) && p.is_file()
+            }) else {
+                continue;
+            };
+            let before = self.app.projects().active();
+            self.open(path, OpenAs::NewTab);
+            let after = self.app.projects().active();
+            if after != before && after.is_some() {
+                self.app.restore_tab_position(tab);
+                opened += 1;
+                if tab["active"] == true {
+                    active = after;
+                }
+            }
+        }
+        if opened > 0 {
+            self.app.finish_tab_restore(active, snapshot["arrangement"] == true);
+        }
+        if opened < tabs.len() {
+            self.app.set_status(Status::Hint(format!("Reopened {opened} of {} saved projects", tabs.len())));
+        }
+        opened > 0
     }
 
     /// Opens a project in a new tab or in place of the active project: imports it, decodes its
@@ -1314,6 +1354,14 @@ fn mac_window_frame() -> (f32, u8) {
     if major.is_some_and(|major| major >= 26) { (32.0, 16) } else { (28.0, 10) }
 }
 
+fn read_tab_snapshot(path: &Path) -> Option<serde_json::Value> {
+    if path.metadata().ok()?.len() > 1024 * 1024 {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (v["version"] == 1 && v["tabs"].as_array()?.len() <= 128).then_some(v)
+}
+
 fn settings_path() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join(SETTINGS_FILE))
 }
@@ -1462,6 +1510,19 @@ mod tests {
 
     fn parse(v: &[&str]) -> Result<Option<Args>, String> {
         parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn tab_snapshot_rejects_invalid_and_oversized_manifests() {
+        let file = std::env::temp_dir().join(format!("pressure-tab-test-{}.json", std::process::id()));
+        std::fs::write(&file, "broken").unwrap();
+        assert!(read_tab_snapshot(&file).is_none());
+        for (version, count, accepted) in [(1, 2, true), (2, 1, false), (1, 129, false)] {
+            let text = serde_json::json!({"version":version, "tabs":vec![1;count]}).to_string();
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(read_tab_snapshot(&file).is_some(), accepted);
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

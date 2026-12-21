@@ -63,7 +63,7 @@ pub(crate) static ROWS: &[Entry] = &[
         Page::Projects,
         "Projects",
         "Startup project",
-        "What Suhina shows when it starts without a project to open",
+        "What opens at startup, with Tabs restoring saved projects and their positions",
         &["at_start"],
         |cx, r| {
             let options = [
@@ -71,6 +71,7 @@ pub(crate) static ROWS: &[Entry] = &[
                 ("New", AtStart::Blank),
                 ("Template", AtStart::Template),
                 ("Last", AtStart::Last),
+                ("Tabs", AtStart::Tabs),
             ];
             cx.choose(r, &options, |s| &mut s.at_start);
         },

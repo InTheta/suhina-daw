@@ -63,6 +63,13 @@ notes are left out. Each pair has the track, the shared span (`start`, `end`, in
 there were more. ARA's first version refuses such overlaps for the clips it edits
 ([ADR 0033](../decisions/0033-ara-hosting.md)); ordinary stacking is unaffected.
 
+## Sending a clip to a sampler
+
+On Windows or macOS begin dragging an audio clip, then press F4 with no modifiers while
+holding the mouse button. Drop the WAV into an editor that accepts file drops. The copy uses
+the clip range and leaves the source arrangement alone. The transfer is limited to 0.05–20
+seconds. On Windows, dragging onto Break Lab also starts the transfer without a key.
+
 ## Elapsed time
 
 When the arrangement has more than 180 points of height and a tempo map, a clock ruler
@@ -390,6 +397,8 @@ not on whole clips. It is made by:
 
 - a drag from an empty spot of a lane (the rectangle's tracks and beats);
 - double-click the ruler or right-click and choose **Show all clips** to fit the song horizontally.
+  **Zoom to selection** frames the time selection or the selected clips. **Previous zoom**
+  steps back through the last 32 horizontal zooms, grouping wheel movements into gestures.
   During playback a single click waits for the double-click interval before seeking.
 - a sideways drag on the ruler selects that time over every track. A vertical drag instead zooms
   around the beat at the press, down to zoom in and up to zoom out. The first direction holds

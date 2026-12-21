@@ -29,6 +29,23 @@ use crate::kit::waveform;
 use crate::kit::widgets::{self, Action, Drag, VOLUME_RANGE, volume_position};
 use crate::kit::{menu, motion};
 
+fn selection_bounds(state: &ArrangementViewState, timeline: &Timeline) -> Option<(f64, f64)> {
+    if let Some(range) = state.time_selection().filter(|v| v.end > v.start) {
+        return Some((range.start, range.end));
+    }
+    let mut start = f64::INFINITY;
+    let mut end = 0.0_f64;
+    for lane in &timeline.lanes {
+        for clip in &lane.clips {
+            if state.selected.contains(&(lane.track, clip.id)) {
+                start = start.min(clip.start);
+                end = end.max(clip.start + clip.length);
+            }
+        }
+    }
+    (start < end).then_some((start, end))
+}
+
 mod clip;
 mod elapsed;
 pub(crate) use clip::muted_clip_gray;
@@ -632,6 +649,7 @@ fn show_lanes(
     {
         let delta = pointer - origin;
         if delta.y.abs() > delta.x.abs() {
+            state.remember_zoom();
             state.gesture.begin(Gesture::RulerZoom { origin, width: state.beat_width, scroll: state.scroll.x });
         } else {
             let grid = arrangement_grid(state.grid, state.beat_width, bar_beats);
@@ -665,6 +683,11 @@ fn show_lanes(
             || state.zoom_area.is_some_and(|rect| rect.contains(pointer));
         let zoom = ui.input(|i| i.zoom_delta());
         if !ruler_zoom && zoom != 1.0 && time.contains(pointer) && !over_field {
+            let now = ui.input(|i| i.time);
+            if state.wheel_at.is_none_or(|last| now - last > 0.35) {
+                state.remember_zoom();
+            }
+            state.wheel_at = Some(now);
             // The width that shows the project whole, its last clip and the tail after it.
             let whole = (timeline.end + TAIL_BARS * bar_beats).max(1.0);
             let fits = time.width() / whole as f32;
@@ -959,6 +982,8 @@ fn show_lanes(
     ruler_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ruler"));
     // The ruler is the deliberate seek: while playing, the jump waits for the next boundary of the
     // global launch quantisation, and shows where it goes until then (#657).
+    let mut zoom_selection = None;
+    let mut previous_zoom = false;
     let mut fit_song = ruler_response.double_clicked();
     let now = ui.input(|i| i.time);
     if fit_song {
@@ -1090,9 +1115,20 @@ fn show_lanes(
             state.signature_menu_beat = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
         }
         response.context_menu(|ui| {
-            if response.id == ruler_response.id && menu::entry(ui, "Show all clips", None, true).clicked() {
-                fit_song = true;
-                ui.close();
+            if response.id == ruler_response.id {
+                if menu::entry(ui, "Show all clips", None, true).clicked() {
+                    fit_song = true;
+                    ui.close();
+                }
+                let span = selection_bounds(state, timeline);
+                if menu::entry(ui, "Zoom to selection", None, span.is_some()).clicked() {
+                    zoom_selection = span;
+                    ui.close();
+                }
+                if menu::entry(ui, "Previous zoom", None, !state.zoom_history.is_empty()).clicked() {
+                    previous_zoom = true;
+                    ui.close();
+                }
             }
             if menu::entry(ui, "Add marker here", None, true).clicked() {
                 actions.push(Action::new("marker.add", json!({ "beat": state.marker_menu_beat })));
@@ -2419,7 +2455,21 @@ fn show_lanes(
             painter.vline(x, time.y_range(), stroke);
         }
     }
-    if fit_song {
+    if previous_zoom && let Some((width, x, reach)) = state.zoom_history.pop() {
+        state.beat_width = width;
+        state.scroll.x = x;
+        state.zoom_reach = reach;
+        state.wheel_at = None;
+        ui.ctx().request_repaint();
+    } else if let Some((start, end)) = zoom_selection {
+        state.remember_zoom();
+        let width = zoomed(time.width() * 0.9 / (end - start) as f32, 1.0, state.fit_beat_width);
+        state.beat_width = width;
+        state.scroll.x = ((start + end) as f32 * 0.5 * width - time.width() * 0.5).max(0.0);
+        state.zoom_reach = f64::from((state.scroll.x + time.width()) / width);
+        ui.ctx().request_repaint();
+    } else if fit_song {
+        state.remember_zoom();
         state.beat_width = zoomed(state.fit_beat_width, 1.0, state.fit_beat_width);
         state.scroll.x = 0.0;
         state.zoom_reach = 0.0;

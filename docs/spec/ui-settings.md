@@ -63,6 +63,14 @@ ASIO instance. Exclusive mode is shown only for WASAPI. Audio status reports the
 engine block and measured driver callback separately from total output latency;
 internal driver buffers are configured through the native panel.
 
+## Restoring saved tabs
+
+Choose **Projects and backups › Startup project › Tabs** to reopen saved native projects on a
+normal launch with no project argument. At shutdown the app writes paths, the active tab,
+horizontal zoom, scroll offsets and transport positions to the local last-tabs.json file.
+Playback stays stopped. This does not save unsaved content or undo history. Missing files are
+skipped. Explicit project launches and the demo take precedence.
+
 ## Pages and groups
 
 The list on the left shows the pages in this order. Each page has headed groups; every setting is

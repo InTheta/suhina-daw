@@ -3761,6 +3761,24 @@ fn double_clicking_the_brace_disables_the_loop_and_keeps_the_range() {
 }
 
 #[test]
+fn ruler_zoom_to_selection_and_back_restores_the_previous_view() {
+    let mut h = arrangement_with_a_clicked_loop_brace();
+    let label = "Clip Beat A on Drums at bar 1";
+    let before = h.get_by_label(label).rect();
+    for command in ["Zoom to selection", "Previous zoom"] {
+        h.get_by_label("Ruler").click_secondary();
+        h.run();
+        h.get_by_label(command).click();
+        h.run();
+        if command == "Zoom to selection" {
+            assert!(h.get_by_label(label).rect().width() > before.width());
+        } else {
+            assert_eq!(h.get_by_label(label).rect().x_range(), before.x_range());
+        }
+    }
+}
+
+#[test]
 fn double_click_and_ruler_menu_fit_the_same_song() {
     let mut h = window_with_step(demo_app(), 1.0 / 60.0);
     h.get_by_label("Arrangement view").click();

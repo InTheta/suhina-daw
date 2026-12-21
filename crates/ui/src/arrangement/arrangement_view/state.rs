@@ -147,6 +147,8 @@ pub struct ArrangementViewState {
     pub scroll: Vec2,
     /// Points per beat.
     pub beat_width: f32,
+    /// The last position while this tab owned the audio device.
+    pub(crate) tab_beat: Option<f64>,
     /// The furthest beat a zoom at the pointer has shown at the view's right edge: the timeline
     /// scrolls at least that far, so zooming past the end of the content keeps the time under
     /// the pointer in place instead of pulling the view back (#910).
@@ -373,6 +375,8 @@ pub struct ArrangementViewState {
     /// During playback allow a second click to fit the song before issuing the seek.
     pub(super) ruler_jump: Option<(f64, f64)>,
     pub(super) ruler_previous_start: Option<f64>,
+    pub(super) zoom_history: Vec<(f32, f32, f64)>,
+    pub(super) wheel_at: Option<f64>,
     /// The beat of that right-click as it was, not snapped to the grid: the bar line nearest it
     /// is the one its time-signature entries are for.
     pub(super) signature_menu_beat: f64,
@@ -474,6 +478,9 @@ impl Default for ArrangementViewState {
             marker_menu_beat: 0.0,
             ruler_jump: None,
             ruler_previous_start: None,
+            zoom_history: Vec::new(),
+            tab_beat: None,
+            wheel_at: None,
             signature_menu_beat: 0.0,
             marker_name: None,
         }
@@ -890,6 +897,18 @@ impl ArrangementViewState {
         self.scroll.y = ((self.scroll.y + anchor) * ratio - anchor).max(0.0);
     }
 
+    pub(super) fn remember_zoom(&mut self) {
+        let shot = (self.beat_width, self.scroll.x, self.zoom_reach);
+        self.wheel_at = None;
+        if self.zoom_history.last() == Some(&shot) {
+            return;
+        }
+        if self.zoom_history.len() >= 32 {
+            self.zoom_history.remove(0);
+        }
+        self.zoom_history.push(shot);
+    }
+
     /// Zooms the timeline by `factor` around the beat `center` (the playhead), keeping it in the
     /// middle of the view as the Launchkey's Transport encoder does.
     pub(crate) fn zoom_horizontal(&mut self, factor: f32, center: f64) {
@@ -899,6 +918,7 @@ impl ArrangementViewState {
         // The view's real width, not a span guessed from the last zoom or the scroll: the first
         // surface zoom and one after panning must keep the playhead in the middle too. A long
         // project may fit below one point a beat, so the lower bound follows that fit.
+        self.remember_zoom();
         let view_width = self.viewport_width.max(1.0);
         let least = ARRANGEMENT_BEAT_WIDTHS.start().min(self.fit_beat_width.max(0.001));
         self.beat_width = clamp_beat_width(self.beat_width * factor, &(least..=*ARRANGEMENT_BEAT_WIDTHS.end()));

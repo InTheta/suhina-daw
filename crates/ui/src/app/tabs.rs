@@ -7,6 +7,60 @@ use super::*;
 use crate::kit::floating_list;
 
 impl App {
+    /// Window state only. Project content and plug-in state stay in the project files.
+    pub fn tab_snapshot(&self) -> Value {
+        if let Some(saved) = &self.tabs_before_quit {
+            return saved.clone();
+        }
+        let mut tabs = Vec::new();
+        for id in self.projects.ids() {
+            let Some(session) = self.projects.get(id) else { continue };
+            let Some(path) =
+                session.source().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("suhina")))
+            else {
+                continue;
+            };
+            let viewport = if Some(id) == self.shown_project {
+                Some(&self.arrangement)
+            } else {
+                self.stashes.get(&id).and_then(|s| s.arrangement.as_ref())
+            };
+            let beat = session
+                .player()
+                .map(|p| {
+                    let m = p.monitor();
+                    if m.running() { m.beat() } else { m.start_beat() }
+                })
+                .or_else(|| viewport.and_then(|v| v.tab_beat));
+            tabs.push(json!({
+                "path":path, "active":Some(id)==self.projects.active(), "beat":beat,
+                "width":viewport.map(|v| v.beat_width), "x":viewport.map(|v| v.scroll.x),
+                "y":viewport.map(|v| v.scroll.y)
+            }));
+        }
+        json!({"version":1, "tabs":tabs,"arrangement":self.shown==View::Arrangement})
+    }
+
+    /// Apply only numeric view state to the freshly opened tab. Never start playback.
+    pub fn restore_tab_position(&mut self, tab: &Value) {
+        if let Some(width) = tab["width"].as_f64().filter(|v| (0.001..=10000.).contains(v)) {
+            self.arrangement.beat_width = width as f32;
+            let offset = |k: &str| tab[k].as_f64().unwrap_or_default().clamp(0., 1e9) as f32;
+            self.arrangement.scroll = egui::vec2(offset("x"), offset("y"));
+        }
+        if let Some(beat) = tab["beat"].as_f64().filter(|v| (0.0..=suhina_engine::MAX_START_BEAT).contains(v)) {
+            self.arrangement.tab_beat = Some(beat);
+            self.run(&Action::new("transport.setPosition", json!({"beats":beat})));
+        }
+    }
+
+    pub fn finish_tab_restore(&mut self, active: Option<ProjectId>, arrangement: bool) {
+        if let Some(id) = active {
+            self.run(&Action::new("project.switch", json!({"project":id.0})));
+        }
+        self.shown = if arrangement { View::Arrangement } else { View::Session };
+    }
+
     /// Puts the shown project's view state aside, under its id.
     pub(super) fn stash_shown(&mut self) {
         let Some(id) = self.shown_project.take() else { return };

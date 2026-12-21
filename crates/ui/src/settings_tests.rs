@@ -261,6 +261,7 @@ fn at_start_reads_each_choice_and_keeps_the_panel_for_anything_else() {
         ("blank", AtStart::Blank),
         ("template", AtStart::Template),
         ("last", AtStart::Last),
+        ("tabs", AtStart::Tabs),
     ] {
         let (settings, warnings) = Settings::from_text(&format!("at_start = {text}\n"));
         assert_eq!((settings.at_start, warnings.len()), (choice, 0), "{text}");

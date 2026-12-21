@@ -46,6 +46,8 @@ pub enum AtStart {
     Blank,
     /// A new project from the template `Settings::start_template` names.
     Template,
+    /// Restore saved tabs and their viewports, stopped.
+    Tabs,
     /// The project opened or saved last.
     Last,
 }
