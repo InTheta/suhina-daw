@@ -513,6 +513,7 @@ struct SaveWorker {
 
 pub struct App {
     engineer: pressure::Engineer,
+    pressure_was_visible: bool,
     color_window: color_window::ColorWindow,
     background: background::Background,
     /// When the level meters last showed something new (`ui.input` time).
@@ -994,6 +995,7 @@ impl App {
             typing: typing_keys::TypingKeys::default(),
             open_request: None,
             engineer: pressure::Engineer::default(),
+            pressure_was_visible: false,
             revision: 0,
             value_bumps: 0,
             frame_ctx: None,
@@ -4319,6 +4321,13 @@ impl App {
                     })
                 });
         }
+        // Surface a remote audition, but let an explicit panel close restore Current.
+        if !self.pressure_was_visible
+            && !pressure::visible(ui.ctx())
+            && self.session().is_some_and(|s| s.arrangement_versions().1.is_some())
+        {
+            pressure::toggle(ui.ctx());
+        }
         if !pressure::visible(ui.ctx())
             && let Ok(session) = self.projects.session_mut(None)
             && session.comparing_mix()
@@ -4326,7 +4335,8 @@ impl App {
         {
             pressure::toggle(ui.ctx());
         }
-        if pressure::visible(ui.ctx()) {
+        self.pressure_was_visible = pressure::visible(ui.ctx());
+        if self.pressure_was_visible {
             let id = self.projects.active().map(|p| p.0);
             if let Ok(session) = self.projects.session_mut(None)
                 && self.engineer.draw(ui, session, id, &mut self.browser.drag)

@@ -16,7 +16,81 @@ const TRANSIENTS: Param = optional(
     "the seconds in the clip's audio file where notes start, as found before (at most 100000, each 0 or more); given, the file is not analysed again",
 );
 
+fn version_status(s: &Session) -> Value {
+    let ([a, b], heard) = s.arrangement_versions();
+    json!({"A":a,"B":b,"hearing":match heard {Some(0)=>"A",Some(1)=>"B",_=>"Current"}})
+}
+
+fn version_slot(params: &Value) -> Result<usize, CommandError> {
+    match params["slot"].as_str() {
+        Some("A") => Ok(0),
+        Some("B") => Ok(1),
+        _ => Err("Choose A or B".into()),
+    }
+}
+
+fn capture_version(s: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if s.comparing_mix() || s.is_recording() {
+        return Err("Return to Current and stop recording before capturing".into());
+    }
+    let index = version_slot(params)?;
+    let slot = s.versions.get_mut(index).ok_or("Missing slot")?;
+    if slot.is_some() && params["replace"] != true {
+        return Err("Slot occupied. Confirm replacement first".into());
+    }
+    *slot = Some(Box::new(s.project.clone()));
+    Ok(version_status(s))
+}
+
+fn audition_version(s: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if params["slot"] == "Current" {
+        s.end_comparison()?;
+        return Ok(version_status(s));
+    }
+    let index = version_slot(params)?;
+    if s.is_recording() || s.take_solo().is_some() || (s.comparing_mix() && s.heard_version.is_none()) {
+        return Err("End recording, take solo or the mix preview first".into());
+    }
+    let p = s.versions.get(index).and_then(Option::as_deref).ok_or("Capture this slot first")?;
+    if p.tracks != s.project.tracks || p.contents != s.project.contents || p.launcher != s.project.launcher {
+        return Err("Tracks, shared clips or Launcher changed. Capture again before comparing".into());
+    }
+    let mut preview = s.project.clone();
+    preview.arrangement.clone_from(&p.arrangement);
+    s.player_mut()?.update(&preview)?;
+    s.sync.comparing = true;
+    s.heard_version = Some(index);
+    Ok(version_status(s))
+}
+
 pub(super) static COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        id: "arrangement.captureVersion",
+        label: "Keep the current arrangement in A or B in this tab until it closes",
+        params: &[
+            param("slot", ParamType::Text, "A or B"),
+            optional("replace", ParamType::Bool, "Replace an occupied slot"),
+        ],
+        kind: CommandKind::TRANSPORT,
+        run: capture_version,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "arrangement.auditionVersion",
+        label: "Hear arrangement A, B or Current without changing the saved arrangement",
+        params: &[param("slot", ParamType::Text, "A, B or Current")],
+        kind: CommandKind::TRANSPORT,
+        run: audition_version,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "arrangement.versions",
+        label: "Show captured arrangement clip counts and the active preview for this tab",
+        params: &[],
+        kind: CommandKind::READ,
+        run: |s, _| Ok(version_status(s)),
+        policy: Policy::DEFAULT,
+    },
     CommandSpec {
         id: "arrangement.audioOverlaps",
         label: "List the pairs of audio clips that sound together on one track because their arrangement spans overlap; clips that only touch do not",

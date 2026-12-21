@@ -407,3 +407,39 @@ fn break_lab_drag_renders_just_the_cut_and_preserves_the_source() {
     assert!(session.clip_drag_file(TrackId(4), clip.id).is_err());
     assert_ne!(file, session.clip_drag_file(TrackId(3), clip.id).unwrap());
 }
+
+#[test]
+fn arrangement_ab_changes_playback_without_editing_the_current_song() {
+    let dir = temp_dir("arrangement-ab");
+    let file = sine(&dir, "test.wav", 2.0, 220.0);
+    let mut s = audio_session(&dir, &[&file], 0.0);
+    let mut renderer = suhina_engine::Renderer::stopped(s.project(), s.audio(), SR, suhina_session::devices()).unwrap();
+    s.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    let id = lane_clips(&s, 3)[0].id.0;
+    run(&mut s, "arrangement.captureVersion", json!({"slot":"A"})).unwrap();
+    assert!(run(&mut s, "arrangement.captureVersion", json!({"slot":"A"})).is_err());
+    run(&mut s, "clip.setGain", json!({"clip":id, "db":-6.0})).unwrap();
+    run(&mut s, "clip.split", json!({"track":3,"index":0,"at":2.0})).unwrap();
+    run(&mut s, "arrangement.captureVersion", json!({"slot":"B"})).unwrap();
+    assert_eq!(s.arrangement_versions(), ([Some(1), Some(2)], None));
+    let before = s.project().clone();
+    let history = s.undo_steps();
+    run(&mut s, "transport.play", json!({})).unwrap();
+    let mut level = |slot: &str| {
+        let r = run(&mut s, "arrangement.auditionVersion", json!({"slot":slot})).unwrap();
+        assert_eq!(r["hearing"], slot);
+        let mut samples = [0.0f32; 1024];
+        // Let the scheduled graph change and its crossfade complete before metering.
+        for _ in 0..16 {
+            renderer.process(&mut samples);
+        }
+        samples.iter().map(|x| x.abs()).fold(0.0f32, f32::max)
+    };
+    let a = level("A");
+    let b = level("B");
+    let current = level("Current");
+    assert!(a > 0.01 && (20.0 * (b / a).log10() + 6.0).abs() < 0.1, "{a} {b}");
+    assert!((b - current).abs() < 0.001);
+    assert_eq!(&before, s.project());
+    assert_eq!(history, s.undo_steps());
+}

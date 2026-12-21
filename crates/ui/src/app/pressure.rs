@@ -695,6 +695,41 @@ impl Engineer {
                     });
                 });
                 ui.separator();
+                if !self.suno.open || s.arrangement_versions().1.is_some() {
+                    let (slots, heard) = s.arrangement_versions();
+                    ui.separator();
+                    ui.strong("Arrangement versions");
+                    ui.small("This tab only · current mix · saves and exports use Current");
+                    for (index, (label, count)) in ["A", "B"].into_iter().zip(slots).enumerate() {
+                        ui.horizontal(|ui| {
+                            let caption = count.map_or_else(|| label.into(), |n| format!("{label}   {n} clips"));
+                            if ui
+                                .add_enabled(count.is_some(), egui::Button::selectable(heard == Some(index), caption))
+                                .clicked()
+                                && let Err(e) = s.execute("arrangement.auditionVersion", &json!({"slot":label}))
+                            {
+                                self.note = e.to_string();
+                            }
+                            let replace = count.is_some();
+                            let button = if replace { "Replace" } else { "Capture" };
+                            if ui.add_enabled(!s.comparing_mix(), egui::Button::new(button)).clicked()
+                                && let Err(e) =
+                                    s.execute("arrangement.captureVersion", &json!({"slot":label,"replace":replace}))
+                            {
+                                self.note = e.to_string();
+                            }
+                        });
+                    }
+                    if heard.is_some() {
+                        if ui.button("Return to Current").clicked()
+                            && let Err(e) = s.execute("arrangement.auditionVersion", &json!({"slot":"Current"}))
+                        {
+                            self.note = e.to_string();
+                        }
+                        ui.label(&self.note);
+                        return;
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
                     use crate::kit::controls::choice_word;
                     if choice_word(ui, "Mix engineer", "Mix engineer", !self.suno.open).clicked() {

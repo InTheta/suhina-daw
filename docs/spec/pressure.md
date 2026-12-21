@@ -97,3 +97,19 @@ verified identity. Clear **Always allow Codex** in the Agents settings to
 prompt again for future connections. Disconnect a current connection in
 the control bar. Turning off agent access ends current connections and clears
 session approval. File write permissions still apply independently.
+
+## Arrangement versions in Pressure
+
+Open the F10 Mix engineer and capture A before editing. Split, move or trim clips,
+then capture B. During playback select A or B to hear that arrangement at the
+current transport position. The engine schedules a short graph transition.
+Return to Current or close the panel to leave the preview. Save and export
+always use Current. The two captures live in this tab only and disappear when
+it closes. Replace overwrites a slot.
+
+MCP clients can call `arrangement.captureVersion` with `slot` A or B (and
+`replace` true for an occupied slot), read `arrangement.versions` for clip counts
+and the active preview, and call `arrangement.auditionVersion` with A, B or
+Current. Use the same project ID throughout. Changes to tracks, shared clip
+content or Launcher slots require a fresh capture. Stop recording and end
+other mix previews before comparing.

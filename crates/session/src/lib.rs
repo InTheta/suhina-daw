@@ -401,6 +401,9 @@ impl PreparedDawproject {
 
 pub struct Session {
     project: Project,
+    // Per-tab arrangement previews. Never included in the saved project or undo history.
+    versions: [Option<Box<Project>>; 2],
+    heard_version: Option<usize>,
     /// This open project's identity, counted from the process's first session: a reading that
     /// must be told apart from another tab's (`project.info`), never saved.
     identity: u64,
@@ -519,6 +522,8 @@ impl Session {
         project.order_launcher_columns();
         Self {
             project,
+            versions: [None, None],
+            heard_version: None,
             identity: NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             source: None,
             imported_media: Vec::new(),
@@ -2568,6 +2573,15 @@ impl Session {
     /// `scenes` is the scene inserted or removed since the last update, if that is what changed.
     fn update_player(&mut self, scenes: Option<suhina_engine::SceneShift>) -> Result<(), CommandError> {
         self.follow_player(scenes).map_err(|lag| lag.error)
+    }
+
+    /// Captured clip counts and the currently auditioned slot, if any.
+    pub fn arrangement_versions(&self) -> ([Option<usize>; 2], Option<usize>) {
+        let counts = self
+            .versions
+            .each_ref()
+            .map(|slot| slot.as_deref().map(|p| p.arrangement.lanes.iter().map(|l| l.clips.len()).sum()));
+        (counts, self.heard_version.filter(|_| self.comparing_mix()))
     }
 
     /// Whether an alternate mixer graph is being auditioned.

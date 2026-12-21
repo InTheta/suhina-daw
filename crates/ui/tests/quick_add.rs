@@ -417,3 +417,42 @@ fn a_plugin_instrument_with_no_track_selected_makes_a_track_named_after_it() {
     assert_eq!(new.name, "Nova Synth", "named after the plug-in, as a drag of it onto the empty area names it");
     let _ = std::fs::remove_dir_all(&settings);
 }
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn pressure_f4_drag_out_preserves_the_audio_clip() {
+    let (mut h, dir) = window("pressure-drag-out");
+    let file = dir.join("Transfer.wav");
+    wav(&file, 2.);
+    let mut s = Session::new(blank_project());
+    s.execute("clip.addFiles", &serde_json::json!({"paths":[file],"track":3,"start":0.0})).unwrap();
+    s.save(&dir.join("transfer.suhina"), false).unwrap();
+    let before = s.project().clone();
+    h.state_mut().set_session(s, &[]);
+    h.run();
+    let clip = h.get_by_label_contains("Clip Transfer").rect();
+    let at = clip.center_top() + egui::vec2(0., 6.);
+    h.hover_at(at);
+    h.run();
+    h.drag_at(at);
+    h.run();
+    h.hover_at(at + egui::vec2(30., 0.));
+    h.run();
+    // Native windows report their screen rectangle during a file drag.
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().inner_rect =
+        Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400., 900.)));
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::F4,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+    let copied = h.state_mut().take_drag_out().unwrap();
+    assert_eq!(copied.len(), 1);
+    assert!(copied[0].is_file());
+    h.drop_at(at + egui::vec2(30., 0.));
+    h.run();
+    assert_eq!(h.state().session().unwrap().project(), &before);
+}

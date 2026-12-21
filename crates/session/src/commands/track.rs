@@ -525,6 +525,7 @@ fn preview_mix(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         channel.volume = gain_of_db(target);
     }
     session.player_mut()?.update(&heard)?;
+    session.heard_version = None;
     session.sync.comparing = true;
     Ok(json!({"preview":true}))
 }
