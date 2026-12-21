@@ -23,3 +23,7 @@ suhina-ipc.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+suhina-model.workspace = true
+suhina-project-file.workspace = true
