@@ -11,6 +11,7 @@ use std::{
 use suhina_session::Session;
 
 mod studio;
+mod workspaces;
 use studio::Page;
 
 fn key() -> egui::Id {
@@ -36,6 +37,8 @@ struct Row {
 #[derive(Default)]
 pub(super) struct Engineer {
     suno: Suno,
+    workspace: workspaces::Workspace,
+    pub(super) studio_enabled: bool,
     pub(super) studio: studio::Studio,
     provider: usize,
     status: Option<Value>,
@@ -133,15 +136,18 @@ fn review(payload: Value) -> Result<Value, String> {
         io::Write,
         process::{Command, Stdio},
     };
-    let mut cmd = Command::new(std::env::var_os("PRESSURE_AI_PYTHON").ok_or("Use the Pressure One launcher for AI.")?);
+    let exe = std::env::current_exe().map_err(|_| "Could not locate Studio")?.with_file_name(if cfg!(windows) {
+        "pressure-runtime.exe"
+    } else {
+        "pressure-runtime"
+    });
+    let mut cmd = Command::new(exe);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
     let mut child = cmd
-        .arg("-I")
-        .arg(std::env::var_os("PRESSURE_AI_HELPER").ok_or("Missing AI helper")?)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -354,10 +360,17 @@ impl Suno {
 }
 
 impl Engineer {
+    pub(super) fn for_desktop() -> Self {
+        let enabled = std::env::var_os("PRESSURE_STUDIO").is_some()
+            || std::env::current_exe().is_ok_and(|p| p.with_file_name("pressure-runtime.exe").is_file());
+        Self { studio_enabled: enabled, ..Self::default() }
+    }
     fn reset_capture(&mut self, key: Option<(Option<u32>, u64)>) {
         *self = Self {
             identity: key,
             studio: std::mem::take(&mut self.studio),
+            workspace: std::mem::take(&mut self.workspace),
+            studio_enabled: self.studio_enabled,
             suno: std::mem::take(&mut self.suno),
             provider: self.provider,
             status: self.status.take(),
@@ -700,6 +713,9 @@ impl Engineer {
                 Err(e) => self.note = e,
             }
         }
+        if self.workspace.full() {
+            return self.full_page(ui, s, id, drag);
+        }
         let mut applied = false;
         let max = (ui.available_width() * 0.55).clamp(210., 680.);
         egui::Panel::right("pressure-review").default_size(430.).min_size(210.).max_size(max).resizable(true).show(
@@ -778,40 +794,49 @@ impl Engineer {
                     Page::Stems | Page::Create | Page::Master => return self.studio.draw(ui, s),
                     Page::Agents => {}
                 }
-                self.providers(ui);
-                let provider = PROVIDERS.get(self.provider).copied().unwrap_or("Codex");
-                self.health.draw(ui);
-                if let (Some((a, _)), Some((b, _))) = (self.frames.front(), self.frames.back()) {
-                    ui.small(format!("Beats {a:.1} – {b:.1}"));
-                }
-                ui.small(format!("{} tracks   /   {} readings", s.project().tracks.len(), self.frames.len()));
-                if self.rows.is_empty() {
-                    ui.label("Play a section, then review its levels. Audio stays on this computer.");
-                    if ui.add_enabled(self.frames.len() >= 6, egui::Button::new("Analyze playback")).clicked() {
-                        self.analyze(s);
-                    }
-                } else {
-                    ui.label(format!("Main sample peak  {:.1} dBFS", self.peak));
-                }
-                if !s.comparing_mix()
-                    && self.waiting.is_none()
-                    && !self.frames.is_empty()
-                    && ui.button("Measure again").clicked()
-                {
-                    self.reset_capture(key);
-                }
-                if !self.note.is_empty() {
-                    ui.label(&self.note);
-                }
-                if self.rows.is_empty() {
-                    return;
-                }
-                ui.separator();
-                if self.waiting.is_some() {
-                    ui.label(format!("Reviewing with {provider}…"));
-                    ui.ctx().request_repaint_after(Duration::from_millis(250));
-                } else {
-                    ui.add_enabled_ui(!s.comparing_mix(), |ui| {
+                applied = self.mix_review(ui, s, key, true);
+            },
+        );
+        applied
+    }
+    fn mix_review(&mut self, ui: &mut Ui, s: &mut Session, key: Option<(Option<u32>, u64)>, choose: bool) -> bool {
+        let mut applied = false;
+        if choose {
+            self.providers(ui);
+        }
+        let provider = PROVIDERS.get(self.provider).copied().unwrap_or("Codex");
+        self.health.draw(ui);
+        if let (Some((a, _)), Some((b, _))) = (self.frames.front(), self.frames.back()) {
+            ui.small(format!("Beats {a:.1} – {b:.1}"));
+        }
+        ui.small(format!("{} tracks   /   {} readings", s.project().tracks.len(), self.frames.len()));
+        if self.rows.is_empty() {
+            ui.label("Play a section, then review its levels. Audio stays on this computer.");
+            if ui.add_enabled(self.frames.len() >= 6, egui::Button::new("Analyze playback")).clicked() {
+                self.analyze(s);
+            }
+        } else {
+            ui.label(format!("Main sample peak  {:.1} dBFS", self.peak));
+        }
+        if !s.comparing_mix()
+            && self.waiting.is_none()
+            && !self.frames.is_empty()
+            && ui.button("Measure again").clicked()
+        {
+            self.reset_capture(key);
+        }
+        if !self.note.is_empty() {
+            ui.label(&self.note);
+        }
+        if self.rows.is_empty() {
+            return false;
+        }
+        ui.separator();
+        if self.waiting.is_some() {
+            ui.label(format!("Reviewing with {provider}…"));
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        } else {
+            ui.add_enabled_ui(!s.comparing_mix(), |ui| {
                         ui.horizontal_wrapped(|ui| {
                             for (label,task) in [
                                 ("Balance", "Review the active tracks for level outliers. Suggest minimal fader changes and explain the tradeoff."),
@@ -876,39 +901,37 @@ impl Engineer {
                             }
                         }
                     });
-                    let count = self.rows.iter().filter(|r| r.delta != 0.).count();
-                    applied = self.compare_controls(ui, s, count);
-                    ui.small("Drag dB to adjust. Ctrl+Z undoes the group.");
-                }
-                ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for r in &mut self.rows {
-                        ui.push_id(r.id, |ui| {
-                            ui.strong(&r.name);
-                            if r.delta != 0. {
-                                ui.small(format!("{:.2} → {:.2} dB", r.db, r.db + r.delta));
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.small(format!("{:.1} RMS   {:.1} peak", r.rms, r.peak));
-                                if r.locked {
-                                    ui.small("Protected");
-                                } else {
-                                    ui.add_enabled(
-                                        !s.comparing_mix() && self.waiting.is_none(),
-                                        egui::DragValue::new(&mut r.delta)
-                                            .speed(0.1)
-                                            .range(-2.0..=2.0)
-                                            .fixed_decimals(1)
-                                            .suffix(" dB"),
-                                    );
-                                }
-                            });
-                            ui.separator();
-                        });
+            let count = self.rows.iter().filter(|r| r.delta != 0.).count();
+            applied = self.compare_controls(ui, s, count);
+            ui.small("Drag dB to adjust. Ctrl+Z undoes the group.");
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for r in &mut self.rows {
+                ui.push_id(r.id, |ui| {
+                    ui.strong(&r.name);
+                    if r.delta != 0. {
+                        ui.small(format!("{:.2} → {:.2} dB", r.db, r.db + r.delta));
                     }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.small(format!("{:.1} RMS   {:.1} peak", r.rms, r.peak));
+                        if r.locked {
+                            ui.small("Protected");
+                        } else {
+                            ui.add_enabled(
+                                !s.comparing_mix() && self.waiting.is_none(),
+                                egui::DragValue::new(&mut r.delta)
+                                    .speed(0.1)
+                                    .range(-2.0..=2.0)
+                                    .fixed_decimals(1)
+                                    .suffix(" dB"),
+                            );
+                        }
+                    });
+                    ui.separator();
                 });
-            },
-        );
+            }
+        });
         applied
     }
 }

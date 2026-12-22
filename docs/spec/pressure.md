@@ -101,7 +101,7 @@ session approval. File write permissions still apply independently.
 
 ## Arrangement versions in Pressure
 
-In the F10 Mix engineer, capture A before editing. Split, move or trim clips,
+In the F10 panel, capture A before editing. Split, move or trim clips,
 then capture B. Save the project to keep both versions. The two slots live in
 the native project extensions. Each stores the timeline, including take lanes
 and markers. Both use the current mixer, tempo map and shared source content.
@@ -150,3 +150,18 @@ appends a chosen built-in or an enabled effect from plugin.list using device.add
 or device.addPlugin. Comparisons lock these edits.
 
 Stem import sets `clip.addFiles` to `warp: "off"` to preserve original speed across parts, even with conflicting tempo metadata.
+
+## Native Studio mode
+
+The Studio launcher enables an application-wide workspace switcher. With tab restoration selected and no tabs to restore it starts with a blank project. Arrangement retains
+the upstream editor and F10 drawer. Generation combines Suno, take selection and Lyria.
+Agents separates frozen meter review from explicitly authorized live MCP tasks.
+Mastering uses the current Main channel with device.add, device.addPlugin,
+device.read, device.setParam and device.setEnabled. The workspace and provider state
+stay outside the project format. The companion pressure-runtime is a separate Cargo
+workspace and runs on worker threads. Its source MCP server cannot authorize spending.
+
+Live control checks project.list, project.info, the active ID and source before each
+operation. Native connection decisions still apply. Track names, mixer data and clip
+positions may be shared, never source paths or audio. Each task allows up to twelve
+bounded edits. The receipt records successful commands. Partial edits remain undoable.

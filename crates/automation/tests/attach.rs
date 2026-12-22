@@ -261,3 +261,98 @@ fn a_denied_agent_is_disconnected_and_nothing_listens_while_agents_are_off() {
     assert!(endpoints.connected().is_empty());
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// Run against the packaged CLI and worker in an isolated endpoint folder.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires PRESSURE_TEST_PACKAGE with both Windows executables"]
+fn studio_agent_controls_only_the_target_over_mcp() {
+    use std::io::{BufRead, Write};
+    use std::process::{Command, Stdio};
+    let package = PathBuf::from(std::env::var_os("PRESSURE_TEST_PACKAGE").unwrap());
+    let folder = build_folder("studio-agent-control");
+    for exe in ["pressure-runtime.exe", "suhina-cli.exe"] {
+        std::fs::copy(package.join(exe), folder.join(exe)).unwrap();
+    }
+    let endpoints = start(&folder);
+    endpoints.set_enabled(true);
+    let mut projects = Projects::new();
+    let id = projects.add(suhina_session::Session::new(suhina_session::blank_project()), Some("Probe".into())).unwrap();
+    let info = projects.execute("project.info", &json!({})).unwrap();
+    let scope = folder.join("scope.json");
+    std::fs::write(
+        &scope,
+        json!({"live":true,"project":id.0,"identity":info["project_id"],"source":info["source"]}).to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(folder.join("pressure-runtime.exe"))
+        .args(["session"])
+        .arg(scope)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(serde_json::from_str::<Value>(&line).unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut send = |i: u32, name: &str, args: Value| {
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":i,"method":"tools/call","params":{"name":name,"arguments":args}})
+        )
+        .unwrap();
+        input.flush().unwrap();
+    };
+    send(1, "studio_context", json!({}));
+    let conn = frames(|| {
+        endpoints.take_events().into_iter().find_map(|e| match e {
+            AppEvent::Ask { connection, .. } => Some(connection),
+            _ => None,
+        })
+    });
+    assert_eq!(endpoints.run_jobs(&mut projects), 0);
+    endpoints.answer(conn, true);
+    let response = |projects: &mut Projects| {
+        frames(|| {
+            endpoints.run_jobs(projects);
+            rx.try_recv().ok()
+        })
+    };
+    let context = response(&mut projects);
+    assert!(!is_error(&context), "{context}");
+    send(2, "studio_command", json!({"id":"track.setMute","params":{"tracks":[1],"mute":true}}));
+    let reply = response(&mut projects);
+    assert!(!is_error(&reply), "{reply}");
+    assert_eq!(projects.execute("project.tracks", &json!({})).unwrap()[0]["mute"], true);
+    send(3, "studio_command", json!({"id":"device.add","params":{"track":"main","id":"eq"}}));
+    assert!(!is_error(&response(&mut projects)));
+    assert_eq!(projects.get(id).unwrap().project().main_channel().unwrap().devices.len(), 1);
+    send(6, "studio_context", json!({}));
+    let ctx = response(&mut projects);
+    let data: Value = serde_json::from_str(&text(&ctx)).unwrap();
+    assert_eq!(data["main"][0]["name"], "EQ");
+    let first = &data["main"][0]["params"][0];
+    assert!(first["id"].is_string(), "{data}");
+    send(
+        7,
+        "studio_command",
+        json!({"id":"device.setParam","params":{"track":"main","device":0,"param":first["id"],"value":first["value"]}}),
+    );
+    assert!(!is_error(&response(&mut projects)));
+    send(4, "studio_command", json!({"id":"track.delete","params":{"tracks":[1]}}));
+    assert!(is_error(&response(&mut projects)));
+    projects.add(suhina_session::Session::new(suhina_session::blank_project()), Some("Other".into())).unwrap();
+    send(5, "studio_command", json!({"id":"track.setMute","params":{"tracks":[1],"mute":false}}));
+    assert!(is_error(&response(&mut projects)));
+    assert_eq!(projects.execute_in(Some(id), "project.tracks", &json!({})).unwrap()[0]["mute"], true);
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}

@@ -1014,7 +1014,7 @@ impl App {
             tempo_grab: None,
             typing: typing_keys::TypingKeys::default(),
             open_request: None,
-            engineer: pressure::Engineer::default(),
+            engineer: pressure::Engineer::for_desktop(),
             pressure_was_visible: false,
             revision: 0,
             value_bumps: 0,
@@ -2308,6 +2308,11 @@ impl App {
                     "No template is chosen to start from (Settings › Projects and backups › Startup template)".into(),
                 ),
             },
+            // Restoring tabs happens in the desktop host before this fallback.
+            AtStart::Tabs if self.engineer.studio_enabled => {
+                self.new_request = Some(NewProject::Blank { returns: self.settings.view.new_returns });
+                return;
+            }
             AtStart::Tabs => None,
             AtStart::Last => match last {
                 Some(path) => {
@@ -3359,9 +3364,9 @@ impl App {
             Some(id) => {
                 let name = self.projects.name(id).unwrap_or("Untitled");
                 let unsaved = self.projects.get(id).is_some_and(Session::has_unsaved_changes);
-                format!("{name}{} - Pressure", if unsaved { " •" } else { "" })
+                format!("{name}{} - Pressure Studio", if unsaved { " •" } else { "" })
             }
-            None => "Pressure".to_string(),
+            None => "Pressure Studio".to_string(),
         };
         if title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -4003,6 +4008,7 @@ impl App {
     /// Draws the window into `ui` and runs what the user asked for.
     pub fn ui(&mut self, ui: &mut Ui) {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F10)) {
+            self.engineer.show_arrangement();
             pressure::toggle(ui.ctx());
         }
         // Following the theme, the headers move when the theme does.
@@ -4411,6 +4417,12 @@ impl App {
                     })
                 });
         }
+        if pressure::visible(ui.ctx()) && self.engineer.full() {
+            self.engineer.show_arrangement();
+        }
+        if self.session().is_some() {
+            self.engineer.navigation(ui, &project_info, &timing);
+        }
         // Surface a remote audition, but let an explicit panel close restore Current.
         if !self.pressure_was_visible
             && !pressure::visible(ui.ctx())
@@ -4419,6 +4431,7 @@ impl App {
             pressure::toggle(ui.ctx());
         }
         if !pressure::visible(ui.ctx())
+            && !self.engineer.full()
             && let Ok(session) = self.projects.session_mut(None)
             && session.comparing_mix()
             && session.execute("track.endPreviewMix", &json!({})).is_err()
@@ -4426,7 +4439,8 @@ impl App {
             pressure::toggle(ui.ctx());
         }
         self.pressure_was_visible = pressure::visible(ui.ctx());
-        if self.pressure_was_visible {
+        let studio_full = self.engineer.full() && self.session().is_some();
+        if self.pressure_was_visible || studio_full {
             let id = self.projects.active().map(|p| p.0);
             if let Ok(session) = self.projects.session_mut(None)
                 && self.engineer.draw(ui, session, id, &mut self.browser.drag)
@@ -4441,14 +4455,27 @@ impl App {
                 studio.notice = match self.projects.execute(cmd, &args) {
                     Ok(_) => {
                         self.revision += 1;
-                        "Added to Main. Select Main to edit the device.".into()
+                        "Main updated.".into()
                     }
                     Err(err) => err.to_string(),
                 };
             }
             if let Some(items) = studio.add.take() {
                 self.add_pressure_stems(&items);
+                if studio_full {
+                    self.engineer.show_arrangement();
+                }
             }
+        }
+        if studio_full {
+            self.poll_drop(ui.ctx());
+            self.plugin_dialog(ui, window);
+            self.project_dialogs(ui, window);
+            if self.settings_open {
+                self.settings_dialog(ui, window);
+            }
+            crate::kit::liquid::finish_surfaces(ui.ctx());
+            return;
         }
         // The window is one grid (#1370): the bars, the lines over and under the views, the notice
         // strip and the panels, where the sheets put them (the user-agent sheet's grid unless a

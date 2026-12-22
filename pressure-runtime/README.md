@@ -1,0 +1,38 @@
+# Pressure Studio native companion
+
+The desktop fork is based on Suhina. Keep the built-in project format and command registry authoritative.
+The worker has a separate Cargo workspace so it can be omitted by upstream-compatible builds.
+The Studio switcher appears when the worker is beside the desktop executable or the launcher sets PRESSURE_STUDIO.
+The regular editor and F10 remain available. Studio does not serialize provider data into projects.
+
+Build the editor, CLI, plug-in host and Lua runner from the same checkout. Build pressure-runtime with its own locked manifest.
+Package pressure-runtime.exe and suhina-cli.exe alongside the desktop executable. The folder determines the local MCP endpoint.
+The Studio launcher sets PRESSURE_REAL_APPDATA to the user's normal profile before selecting the Studio data folder.
+
+## Interfaces
+
+* With no arguments the worker accepts one JSON request on stdin. Output is one JSON object.
+* The sources subcommand serves read-only Suno queries, unlocked downloads, local inventory and local draft creation over MCP stdio.
+* The key subcommand stores the OpenRouter key under StudioLab/openrouter in Windows Credential Manager.
+* The session subcommand serves a single task. A frozen review has only current_mix.
+  Live tasks expose studio_context and studio_command, require the desktop's existing connection decision
+  and check active tab, project identity and source before each command. Provider output is advisory.
+  Only actions ending in OK are acknowledged. Earlier edits survive an interruption and can be undone from Arrangement.
+  Never retry an uncertain write or a paid request automatically.
+
+## Upstream checks
+
+For a new upstream revision merge next on an isolated branch. Run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings,
+cargo test --workspace --no-fail-fast, cargo deny check and the documentation checks. Repeat lint, deny and tests for this separate workspace.
+For a packaged Windows build also run the following integration tests.
+
+* In the parent workspace set PRESSURE_TEST_PACKAGE to the directory with the companion and CLI.
+  Run cargo test -p suhina-automation --test attach studio_agent_controls -- --ignored.
+  The test opens a separate endpoint and approves only its own temporary project.
+* In this workspace set PRESSURE_WORKER to the companion and run cargo test source_and_mix_protocol -- --ignored.
+* Set PRESSURE_CLI and UPSTREAM_CLI to the respective CLI executables, PRESSURE_BLANK to an empty fixture,
+  and PRESSURE_STEMS to the local Suno cache. Run cargo test upstream_roundtrip -- --ignored.
+  This optional private fixture test uses a copy of Bring It A1. Do not check in the media.
+
+Use only stock devices in projects intended for unmodified upstream builds. Keep a separate copy for fork-only devices, A/B state and external plugins.
+A passing compatibility fixture does not imply forward compatibility for every device or project.

@@ -25,7 +25,7 @@ pub(in crate::app) struct Studio {
     pub(in crate::app) refresh_plugins: bool,
     pub(in crate::app) notice: String,
     effects: Vec<(String, String)>,
-    filter: String,
+    pub(super) filter: String,
     takes: BTreeMap<String, Vec<(bool, BrowserItem)>>,
     active: String,
     prompt: String,
@@ -58,6 +58,9 @@ impl Studio {
             })
         });
         ui.separator();
+        self.poll(ui);
+    }
+    pub(super) fn poll(&mut self, ui: &mut Ui) {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(Ok(v)) => {
@@ -128,44 +131,41 @@ impl Studio {
         match self.page {
             Page::Master => self.master(ui, s),
             Page::Stems => self.stems(ui),
-            Page::Create => {
-                ui.strong("Lyria 4 / OpenRouter");
-                ui.small("Uses your OpenRouter key. Set it with OpenRouter key.cmd in StudioLab.");
-                if button_if(ui, "Load latest MCP draft", self.pending.is_none()).clicked() {
-                    self.confirmed = false;
-                    self.submit(ui, json!({"op":"studio_draft"}));
-                }
-                ui.label("Describe a song or instrumental. Only this text is sent. Results go to your Music folder.");
-                if text_input(
-                    ui,
-                    egui::TextEdit::multiline(&mut self.prompt)
-                        .desired_rows(5)
-                        .char_limit(4000)
-                        .hint_text("Tempo, key, instrumentation, arrangement..."),
-                )
-                .changed()
-                {
-                    self.confirmed = false;
-                }
-                if check_box(ui, "Authorize one paid generation", self.confirmed).clicked() {
-                    self.confirmed = !self.confirmed;
-                }
-                if button_if(
-                    ui,
-                    "Generate audio",
-                    self.confirmed && self.pending.is_none() && !self.prompt.trim().is_empty(),
-                )
-                .clicked()
-                {
-                    self.confirmed = false;
-                    self.submit(ui, json!({"op":"studio_lyria","prompt":self.prompt,"confirmed":true}));
-                }
-                ui.label(&self.status);
-            }
+            Page::Create => self.create(ui),
             _ => {}
         }
     }
-    fn stems(&mut self, ui: &mut Ui) {
+    pub(super) fn create(&mut self, ui: &mut Ui) {
+        ui.strong("Lyria 4 / OpenRouter");
+        ui.small("Uses your OpenRouter key. Set it with OpenRouter key.cmd in StudioLab.");
+        if button_if(ui, "Load latest MCP draft", self.pending.is_none()).clicked() {
+            self.confirmed = false;
+            self.submit(ui, json!({"op":"studio_draft"}));
+        }
+        ui.label("Describe a song or instrumental. Only this text is sent. Results go to your Music folder.");
+        if text_input(
+            ui,
+            egui::TextEdit::multiline(&mut self.prompt)
+                .desired_rows(5)
+                .char_limit(4000)
+                .hint_text("Tempo, key, instrumentation, arrangement..."),
+        )
+        .changed()
+        {
+            self.confirmed = false;
+        }
+        if check_box(ui, "Authorize one paid generation", self.confirmed).clicked() {
+            self.confirmed = !self.confirmed;
+        }
+        if button_if(ui, "Generate audio", self.confirmed && self.pending.is_none() && !self.prompt.trim().is_empty())
+            .clicked()
+        {
+            self.confirmed = false;
+            self.submit(ui, json!({"op":"studio_lyria","prompt":self.prompt,"confirmed":true}));
+        }
+        ui.label(&self.status);
+    }
+    pub(super) fn stems(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.strong("Local takes");
             if button_if(ui, "Refresh", self.pending.is_none()).clicked() || (!self.loaded && self.pending.is_none()) {
@@ -225,6 +225,10 @@ impl Studio {
             ui.label(format!("{}   {}", i + 1, d.name));
         }
         ui.separator();
+        self.builtins(ui, track);
+        self.hosted(ui, track);
+    }
+    pub(super) fn builtins(&mut self, ui: &mut Ui, track: u32) {
         ui.strong("Built in");
         ui.horizontal_wrapped(|ui| {
             for (name, id) in
@@ -237,6 +241,8 @@ impl Studio {
         });
         ui.label(&self.notice);
         ui.separator();
+    }
+    pub(super) fn hosted(&mut self, ui: &mut Ui, track: u32) {
         ui.strong("Installed effects");
         text_input(
             ui,

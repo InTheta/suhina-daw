@@ -4753,3 +4753,43 @@ fn pressure_studio_routes_main_and_separates_stems() {
     assert_eq!(params["start"], 0.0);
     assert!(params.get("track").is_none());
 }
+
+#[test]
+fn studio_workspaces_navigate_and_change_main() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut app = App::new();
+    app.engineer.studio_enabled = true;
+    app.set_session(Session::new(suhina_session::blank_project()), &[]);
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size((1440., 900.))
+        .with_max_steps(30)
+        .build_ui_state(|ui, a: &mut App| a.ui(ui), app);
+    crate::kit::theme::install(&h.ctx);
+    h.run();
+    for (page, content) in
+        [("Generation", "Load latest MCP draft"), ("Agents", "Allow this task"), ("Mastering", "Stereo width")]
+    {
+        h.get_by_label(page).click();
+        h.run();
+        assert!(h.query_by_label(content).is_some(), "{page}");
+    }
+    h.get_by_label("Stereo width").click();
+    h.run();
+    assert_eq!(h.state().session().unwrap().project().main_channel().unwrap().devices.len(), 1);
+    h.get_by_label("On").click();
+    h.run();
+    assert!(!h.state().session().unwrap().project().main_channel().unwrap().devices[0].enabled);
+    h.get_by_label("Arrangement").click();
+    h.run();
+    assert!(!h.state().engineer.full());
+}
+
+#[test]
+fn studio_tabs_fall_back_to_a_blank_project_when_there_are_no_tabs() {
+    let mut app = App::new();
+    app.engineer.studio_enabled = true;
+    app.settings.at_start = AtStart::Tabs;
+    app.open_at_start(None);
+    assert!(matches!(app.new_request, Some(NewProject::Blank { .. })));
+}
