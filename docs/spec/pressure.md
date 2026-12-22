@@ -6,6 +6,7 @@ status: current
 last_verified: 2026-12-20
 covers:
   - crates/ui/src/app/pressure.rs
+  - crates/ui/src/app/pressure/studio.rs
   - crates/ui/src/arrangement/arrangement_view/elapsed.rs
   - devices/dub-roll/src/lib.rs
   - devices/dub-roll/panel.json
@@ -136,3 +137,16 @@ An interrupted command may already have taken effect. The bridge never retries
 it. Inspect the project before deciding whether to repeat an edit. If Codex
 started the bridge before a CLI update, reconnect the MCP server once to load
 the installed executable. Restarting Pressure alone keeps that old CLI running.
+
+## Studio workspace
+
+F10 has Stems, Suno, Create, Agents and Master views. Local audio is staged outside
+the project. Selection is per take. Add uses the browser's guarded new-track drop
+at beat zero with separate lanes. A completed provider job never edits a project.
+Suno retrieval uses existing group and clip IDs and does not authorize credit use.
+Lyria generation needs an explicit per-request confirmation. Only prompt text
+leaves the workspace for generation. Master lists the current Main chain and
+appends a chosen built-in or an enabled effect from plugin.list using device.add
+or device.addPlugin. Comparisons lock these edits.
+
+Stem import sets `clip.addFiles` to `warp: "off"` to preserve original speed across parts, even with conflicting tempo metadata.

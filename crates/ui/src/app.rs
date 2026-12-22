@@ -4343,6 +4343,22 @@ impl App {
             {
                 self.revision += 1;
             }
+            let studio = &mut self.engineer.studio;
+            if std::mem::take(&mut studio.refresh_plugins) {
+                studio.plugins(self.projects.execute("plugin.list", &json!({})).ok());
+            }
+            if let Some((cmd, args)) = studio.insert.take() {
+                studio.notice = match self.projects.execute(cmd, &args) {
+                    Ok(_) => {
+                        self.revision += 1;
+                        "Added to Main. Select Main to edit the device.".into()
+                    }
+                    Err(err) => err.to_string(),
+                };
+            }
+            if let Some(items) = studio.add.take() {
+                self.add_pressure_stems(&items);
+            }
         }
         // The window is one grid (#1370): the bars, the lines over and under the views, the notice
         // strip and the panels, where the sheets put them (the user-agent sheet's grid unless a

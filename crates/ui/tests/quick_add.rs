@@ -483,3 +483,23 @@ fn pressure_f10_captures_auditions_and_restores_a_version() {
     h.run();
     assert_eq!(h.state().session().unwrap().arrangement_versions().1, None);
 }
+
+#[test]
+fn pressure_studio_switches_sources_and_inserts_on_main() {
+    let (mut h, _) = window("pressure-studio");
+    h.key_press(Key::F10);
+    h.run();
+    h.get_by_label("Suno").click();
+    h.run();
+    assert!(h.query_by_label("Recent songs").is_some());
+    h.get_by_label("Create").click();
+    h.run();
+    assert!(h.query_by_label("Load latest MCP draft").is_some());
+    h.get_by_label("Master").click();
+    h.run();
+    h.get_by_label("Stereo width").click();
+    h.run();
+    let main = h.state().session().unwrap().project().main_channel().unwrap();
+    assert_eq!(main.devices.len(), 1);
+    assert_eq!(main.devices[0].name, "Utility");
+}

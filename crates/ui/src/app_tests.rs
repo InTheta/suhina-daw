@@ -4414,3 +4414,21 @@ fn switching_or_closing_a_project_cancels_its_ara_render() {
     assert!(app.rendering_ara.is_none());
     assert!(app.projects.get(first).is_none());
 }
+
+#[test]
+fn pressure_studio_routes_main_and_separates_stems() {
+    let mut app = App::new();
+    app.set_session(Session::new(suhina_session::blank_project()), &[]);
+    for id in ["eq", "utility", "multiband", "limiter"] {
+        app.projects_mut().execute("device.add", &json!({"track":TrackId::MAIN.0,"id":id})).unwrap();
+    }
+    assert_eq!(app.session().unwrap().project().main_channel().unwrap().devices.len(), 4);
+    let items = ["drums.wav", "bass.wav"].map(|name| drop::system_file(&std::env::temp_dir().join(name)).unwrap());
+    let plan = app.plan_drop(&items, DropTarget::NewTracks { beat: Some(0.), scene: None }, true).unwrap();
+    assert_eq!(plan.samples.len(), 2);
+    let (command, params) = plan.commands.first().unwrap();
+    assert_eq!(*command, "clip.addFiles");
+    assert_eq!(params["separate"], true);
+    assert_eq!(params["start"], 0.0);
+    assert!(params.get("track").is_none());
+}

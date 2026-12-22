@@ -10,6 +10,9 @@ use std::{
 };
 use suhina_session::Session;
 
+mod studio;
+use studio::Page;
+
 fn key() -> egui::Id {
     egui::Id::unique("pressure-open")
 }
@@ -33,6 +36,7 @@ struct Row {
 #[derive(Default)]
 pub(super) struct Engineer {
     suno: Suno,
+    pub(super) studio: studio::Studio,
     provider: usize,
     status: Option<Value>,
     checking: Option<Receiver<Result<Value, String>>>,
@@ -171,7 +175,7 @@ fn song_file(raw: &str) -> Option<BrowserItem> {
 struct Suno {
     songs: Vec<Song>,
     query: String,
-    open: bool,
+    group: String,
     waiting: Option<Receiver<Result<Value, String>>>,
     message: String,
     needs_login: bool,
@@ -188,7 +192,7 @@ impl Suno {
         if let Some(rows) = v["songs"].as_array() {
             self.songs = rows
                 .iter()
-                .take(8)
+                .take(24)
                 .filter_map(|row| {
                     let id = row["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 64)?;
                     Some(Song {
@@ -200,7 +204,7 @@ impl Suno {
                 })
                 .collect();
             if !self.songs.is_empty() {
-                self.message = "Prepare a song or link a local file, then drag it onto a track.".into();
+                self.message = "Prepare audio, then drag it to a track or refresh Stems for batch import.".into();
             }
         } else if let Some(path) = v["path"].as_str()
             && let Some(song) = self.songs.iter_mut().find(|s| v["id"].as_str() == Some(&s.id))
@@ -287,6 +291,13 @@ impl Suno {
         egui::ScrollArea::vertical().id_salt("suno-results").show(ui, |ui| {
             ui.label(&self.message);
             let mut prepare = None;
+            let mut group = None;
+            crate::kit::widgets::text_input(
+                ui,
+                egui::TextEdit::singleline(&mut self.group)
+                    .hint_text("Existing stem group ID (optional)")
+                    .char_limit(36),
+            );
             for song in &mut self.songs {
                 ui.push_id(&song.id, |ui| {
                     ui.separator();
@@ -302,6 +313,11 @@ impl Suno {
                         ui.label(&song.title);
                     }
                     ui.horizontal_wrapped(|ui| {
+                        if !self.group.trim().is_empty()
+                            && button_if(ui, "Load stems", self.waiting.is_none()).clicked()
+                        {
+                            group = Some(song.id.clone());
+                        }
                         if song.item.is_none() && button_if(ui, "Prepare", self.waiting.is_none()).clicked() {
                             prepare = Some(song.id.clone());
                         }
@@ -327,6 +343,9 @@ impl Suno {
                     }
                 });
             }
+            if let Some(id) = group {
+                self.request(ui, json!({"op":"studio_group","audio_id":id,"group_id":self.group.trim()}));
+            }
             if let Some(id) = prepare {
                 self.request(ui, json!({"op":"suno_import","audio_id":id}));
             }
@@ -338,6 +357,7 @@ impl Engineer {
     fn reset_capture(&mut self, key: Option<(Option<u32>, u64)>) {
         *self = Self {
             identity: key,
+            studio: std::mem::take(&mut self.studio),
             suno: std::mem::take(&mut self.suno),
             provider: self.provider,
             status: self.status.take(),
@@ -681,8 +701,8 @@ impl Engineer {
             }
         }
         let mut applied = false;
-        let max = (ui.available_width() * 0.44).clamp(210., 460.);
-        egui::Panel::right("pressure-review").default_size(314.).min_size(210.).max_size(max).resizable(true).show(
+        let max = (ui.available_width() * 0.55).clamp(210., 680.);
+        egui::Panel::right("pressure-review").default_size(430.).min_size(210.).max_size(max).resizable(true).show(
             ui,
             |ui| {
                 ui.add_space(8.);
@@ -695,7 +715,7 @@ impl Engineer {
                     });
                 });
                 ui.separator();
-                if !self.suno.open || s.arrangement_versions().1.is_some() {
+                {
                     let (slots, heard) = s.arrangement_versions();
                     ui.separator();
                     ui.strong("Arrangement versions");
@@ -748,24 +768,15 @@ impl Engineer {
                         return;
                     }
                 }
-                ui.horizontal_wrapped(|ui| {
-                    use crate::kit::controls::choice_word;
-                    if choice_word(ui, "Mix engineer", "Mix engineer", !self.suno.open).clicked() {
-                        self.suno.open = false;
-                    }
-                    if ui
-                        .add_enabled_ui(!s.comparing_mix(), |ui| {
-                            choice_word(ui, "Suno MCP", "Suno MCP", self.suno.open)
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        self.suno.open = true;
-                    }
-                });
-                if self.suno.open && !s.comparing_mix() {
-                    self.suno.draw(ui, drag);
-                    return;
+                if s.comparing_mix() {
+                    self.studio.page = Page::Agents;
+                }
+                self.studio.tabs(ui, s.comparing_mix());
+                self.suno.poll(ui.ctx());
+                match self.studio.page {
+                    Page::Suno => return self.suno.draw(ui, drag),
+                    Page::Stems | Page::Create | Page::Master => return self.studio.draw(ui, s),
+                    Page::Agents => {}
                 }
                 self.providers(ui);
                 let provider = PROVIDERS.get(self.provider).copied().unwrap_or("Codex");
@@ -801,6 +812,18 @@ impl Engineer {
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 } else {
                     ui.add_enabled_ui(!s.comparing_mix(), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (label,task) in [
+                                ("Balance", "Review the active tracks for level outliers. Suggest minimal fader changes and explain the tradeoff."),
+                                ("Bass and drums", "Compare bass and drum levels. Preserve drum attack and bass headroom. Identify checks that require listening."),
+                                ("Master plan", "Leave all faders unchanged. Suggest a short, conditional Main chain using EQ, Utility width, Multiband, Limiter or Ozone. Explain what to listen for before each insert.")
+                            ] {
+                                if crate::kit::controls::button(ui,label).clicked(){
+                                    self.request=task.into();
+                                    self.consent=false;
+                                }
+                            }
+                        });
                         ui.label("Mix request");
                         ui.add(
                             egui::TextEdit::multiline(&mut self.request)

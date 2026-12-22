@@ -1092,7 +1092,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             optional(
                 "warp",
                 ParamType::Text,
-                "stretch mode for samples with a known tempo: repitch, rhythmic (default), tonal, texture, smooth, high-quality",
+                "off for original speed, or stretch mode for samples with a known tempo: repitch, rhythmic (default), tonal, texture, smooth, high-quality",
             ),
         ],
         kind: CommandKind::EDIT,
