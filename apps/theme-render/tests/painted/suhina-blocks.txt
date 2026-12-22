@@ -1,7 +1,7 @@
 # What each built-in theme paints in each scene, drawn as on Linux on every system: `scene theme
 # digest`, written by `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted`
 # (tests/painted.rs).
-agent-dialog suhina-blocks 9e1c062a87184bd4
+agent-dialog suhina-blocks 996e6169de7823fd
 arrangement suhina-blocks 49a62ec34b07921d
 arrangement-scrolled suhina-blocks f1206d8fe235dc07
 browser suhina-blocks 6aaf34f105bb0e85
@@ -30,7 +30,7 @@ expanded-multiband suhina-blocks 52d2d2e93a71fb94
 expanded-reverb suhina-blocks e42cf9a2e1c29e06
 expanded-subtractive suhina-blocks 8da968fd303a8cfc
 expanded-vinyl-distortion suhina-blocks 1e872aef29702034
-export-dialog suhina-blocks 1d391b4a0051fe5d
+export-dialog suhina-blocks 248f000096de3e67
 grid-menu suhina-blocks db6166d5cb5bf15b
 instrument-instrument suhina-blocks 833b36c21dd88000
 instrument-sampler suhina-blocks 2a449d34d9aeff3e

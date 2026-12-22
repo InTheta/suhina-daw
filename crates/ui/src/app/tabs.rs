@@ -226,6 +226,11 @@ impl App {
         self.carry = None;
         self.switch_hover = None;
         self.device_carry = None;
+        // The Configure dialog is for a device of the project being left, not one at the same
+        // address in the project becoming active.
+        crate::detail::detail_view::close_configure(ctx);
+        self.plugin_configure = None;
+        self.plugin_configure_project = None;
         ctx.data_mut(|d| d.remove::<(TrackId, usize)>(egui::Id::unique(crate::interaction::drop::DEVICE_CARRY)));
         self.arrangement.cancel_gesture();
         // The audio editor's marker drag and its zoom belong to a clip of the project being left;
@@ -247,6 +252,8 @@ impl App {
                 self.shown_project = None;
                 self.view = SessionViewState::default();
                 self.timeline = None;
+                // A remembered agent decision lasts only while a project is open.
+                self.expire_agent_decision();
             }
         }
     }
@@ -281,7 +288,12 @@ impl App {
                     .and_then(Session::source)
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "Not saved yet".into());
-                floating_list::Row { text: format!("{name}\n{source}"), tag: None, label: format!("Switch to {name}") }
+                floating_list::Row {
+                    text: format!("{name}\n{source}"),
+                    tag: None,
+                    label: format!("Switch to {name}"),
+                    menu: false,
+                }
             })
             .collect();
         let look =
@@ -299,6 +311,7 @@ impl App {
             &rows,
             Some(picked),
             down + up > 0,
+            |_, _| {},
         )
         .clicked;
         // Ctrl let go (or a click): to the picked project.

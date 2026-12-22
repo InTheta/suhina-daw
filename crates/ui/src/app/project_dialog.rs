@@ -799,8 +799,8 @@ pub enum AgentChoice {
 }
 
 /// Asks whether to let `client`, an agent that has just connected, work on the open projects,
-/// over `area`.
-pub fn show_agent(ui: &Ui, area: Rect, client: &str, verified: bool) -> Option<AgentChoice> {
+/// over `area`; `remember` is the Remember decision box.
+pub fn show_agent(ui: &Ui, area: Rect, client: &str, verified: bool, remember: &mut bool) -> Option<AgentChoice> {
     let style_class = dialog::enter("agent");
     crate::kit::floating::area(ui.ctx(), Id::unique("agent-prompt"), crate::kit::floating::Kind::Own)
         .order(egui::Order::Foreground)
@@ -810,7 +810,7 @@ pub fn show_agent(ui: &Ui, area: Rect, client: &str, verified: bool) -> Option<A
             let mut styled_ui = style_class.ui(ui);
             let ui = &mut *styled_ui;
             ui.set_min_size(area.size());
-            draw_agent(ui, &style_class, area, client, verified)
+            draw_agent(ui, &style_class, area, client, verified, remember)
         })
         .inner
 }
@@ -821,9 +821,10 @@ fn draw_agent(
     area: Rect,
     client: &str,
     verified: bool,
+    remember: &mut bool,
 ) -> Option<AgentChoice> {
     let mut closed: Option<AgentChoice> = None;
-    let size = Vec2::new(if verified { 580.0 } else { RECOVERY_WIDTH }, 3.0 * LINE + PAD + dialog::BUTTON_HEIGHT);
+    let size = Vec2::new(if verified { 580.0 } else { RECOVERY_WIDTH }, 4.0 * LINE + PAD + dialog::BUTTON_HEIGHT);
     let panel = panel(ui, dialog, area, size, "An agent wants to connect", &mut closed);
     let painter = ui.painter_at(area);
     let lines = [
@@ -841,6 +842,15 @@ fn draw_agent(
             Rect::from_min_size(Pos2::new(panel.left(), panel.top() + n as f32 * LINE), Vec2::new(panel.width(), LINE));
         let color = if n == 0 { first } else { rest };
         widgets::text_in(&painter, text, Align2::LEFT_CENTER, line, theme::ui_font(theme::TEXT), color);
+    }
+    if !verified {
+        let check =
+            Rect::from_min_size(Pos2::new(panel.left(), panel.top() + 3.0 * LINE), Vec2::new(panel.width(), LINE));
+        let response =
+            widgets::check_box(ui, &painter, check, Id::unique("agent-remember"), "Remember decision", *remember);
+        if response.clicked() {
+            *remember = !*remember;
+        }
     }
     let (deny, allow) = (format!("Deny {client}"), format!("Allow {client}"));
     let mut actions =
