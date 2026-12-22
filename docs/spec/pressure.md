@@ -121,3 +121,18 @@ the selected preview. Call `arrangement.auditionVersion` with A, B or Current
 during playback, or `arrangement.restoreVersion` with A or B to edit a version.
 Use `project.save` to persist changes. Stop recording and end any mix preview
 before comparing.
+
+## Reconnect Codex after Pressure restarts
+
+Keep the same `suhina-cli mcp --attach` process running. After a disconnect,
+call `project.list` first. The bridge waits up to 30 seconds for the desktop
+endpoint, repeats the client's discovery or initialization handshake and waits
+for the new tab list. Pressure still checks the connection's identity and asks
+for approval when needed. Match the saved path in the fresh list, then call
+`project.info` with the new ID before editing. A numeric ID can refer to a
+different project after a restart.
+
+An interrupted command may already have taken effect. The bridge never retries
+it. Inspect the project before deciding whether to repeat an edit. If Codex
+started the bridge before a CLI update, reconnect the MCP server once to load
+the installed executable. Restarting Pressure alone keeps that old CLI running.

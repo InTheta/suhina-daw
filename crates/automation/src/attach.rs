@@ -176,12 +176,26 @@ impl Running {
     }
 }
 
+// Startup and restart can race the desktop binding its endpoint. Retry only opening
+// the pipe, never a request that could already have been delivered.
+async fn connect_desktop(key: &str, wait: Duration) -> io::Result<Box<dyn Stream>> {
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        match endpoint::connect(key, Endpoint::Mcp).await {
+            Err(e) if endpoint::is_absent(&e) && tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 /// `suhina-cli mcp --attach`: copies stdin to the MCP endpoint of the app of the build in
-/// `folder` and its answers to stdout, until either side ends. Says which is missing when the
+/// `folder` and its answers to stdout, until stdin ends. Says which is missing when the
 /// app is not running or does not let agents in.
 pub async fn attach_stdio(folder: &std::path::Path) -> Result<(), String> {
     let key = endpoint::build_key(folder);
-    let stream = match endpoint::connect(&key, Endpoint::Mcp).await {
+    let stream = match connect_desktop(&key, Duration::from_secs(5)).await {
         Ok(stream) => stream,
         Err(e) if endpoint::is_absent(&e) => {
             return Err(match endpoint::connect(&key, Endpoint::App).await {
@@ -222,7 +236,9 @@ async fn run_bridge(
                     None => std::future::pending().await,
                 }
             } => {
-                if !matches!(read, Ok(n) if n > 0) {
+                // EOF can return a partial JSON line. Forwarding it would corrupt the
+                // next reply on the still-open Codex stdio transport.
+                if !matches!(read, Ok(n) if n > 0) || !answer.ends_with(b"\n") {
                     pipe = None;
                     answer.clear();
                     listing = None;
@@ -250,14 +266,23 @@ async fn run_bridge(
                 let Some(mut line) = next.map_err(|e| e.to_string())? else { return Ok(()) };
                 let v = serde_json::from_str::<Value>(&line).unwrap_or_default();
                 line.push('\n');
-                if v["method"] == "initialize" && init.is_none() {
+                // Modern Codex uses discovery alone. A client falling back to the older
+                // protocol follows discovery with initialize, which takes precedence.
+                if v["method"] == "initialize" || (init.is_none() && v["method"] == "server/discover") {
                     init = Some(line.clone());
                 }
                 let id = v.get("id").filter(|_| v.get("method").is_some());
+                // MCP heartbeat probes the bridge, including during a desktop restart.
+                if v["method"] == "ping" && let Some(id) = id {
+                    let pong = json!({"jsonrpc":"2.0","id":id,"result":{}});
+                    output.write_all(format!("{pong}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+                    output.flush().await.map_err(|e| e.to_string())?;
+                    continue;
+                }
                 if pipe.is_none() || listing.is_some() {
                     let Some(id) = id else { continue };
                     if pipe.is_none() && fresh_list(&v) && let Some(greeting) = &init
-                        && let Ok(Ok(reader)) = tokio::time::timeout(Duration::from_secs(5), reconnect(key, greeting)).await
+                        && let Ok(Ok(reader)) = tokio::time::timeout(Duration::from_secs(35), reconnect(key, greeting)).await
                     {
                         pipe = Some(reader);
                         listing = Some(id.clone());
@@ -298,24 +323,49 @@ async fn offline(output: &mut (impl tokio::io::AsyncWrite + Unpin), id: &Value) 
 }
 
 async fn reconnect(key: &str, init: &str) -> io::Result<BufReader<Box<dyn Stream>>> {
-    let mut reader = BufReader::new(endpoint::connect(key, Endpoint::Mcp).await?);
+    let mut reader = BufReader::new(connect_desktop(key, Duration::from_secs(30)).await?);
     reader.get_mut().write_all(init.as_bytes()).await?;
     let mut line = String::new();
     reader.read_line(&mut line).await?;
     let response: Value = serde_json::from_str(&line)?;
-    if response.get("result").is_none() {
+    let request: Value = serde_json::from_str(init)?;
+    if !line.ends_with('\n') || response["id"] != request["id"] || !response["result"].is_object() {
         return Err(io::Error::other("new session did not initialize"));
     }
-    reader.get_mut().write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n").await?;
+    if request["method"] == "initialize" {
+        reader.get_mut().write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n").await?;
+    } else {
+        // Discovery is only a probe. Complete the inline lifecycle with a metadata-only
+        // tool inventory so the editor can process connection approval before the first
+        // project request. Do not forward a past tool call or reuse its progress token.
+        let inventory = json!({"jsonrpc":"2.0","id":"pressure-reconnect","method":"tools/list",
+                              "params":{"_meta":request["params"]["_meta"]}});
+        reader.get_mut().write_all(format!("{inventory}\n").as_bytes()).await?;
+        line.clear();
+        reader.read_line(&mut line).await?;
+        let tools: Value = serde_json::from_str(&line)?;
+        if !line.ends_with('\n') || tools["id"] != inventory["id"] || !tools["result"]["tools"].is_array() {
+            return Err(io::Error::other("new session did not list tools"));
+        }
+    }
     Ok(reader)
 }
 
 #[test]
 fn disconnected_edits_are_not_replayed_on_a_new_session() {
+    restart_scenario(false);
+}
+
+#[test]
+fn codex_discovery_reconnects_without_a_legacy_initialized_notification() {
+    restart_scenario(true);
+}
+
+#[cfg(test)]
+fn restart_scenario(discovery: bool) {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
-        let key = format!("restore-{}", std::process::id());
-        let mut listener = Listener::bind(&key, Endpoint::Mcp).unwrap();
+        let key = format!("restore-{discovery}-{}", std::process::id());
         let (old, old_server) = tokio::io::duplex(4096);
         let (client, bridge) = tokio::io::duplex(4096);
         let (read, write) = tokio::io::split(bridge);
@@ -324,21 +374,32 @@ fn disconnected_edits_are_not_replayed_on_a_new_session() {
             let (read, mut send) = tokio::io::split(client);
             let mut replies = BufReader::new(read).lines();
             let mut old = BufReader::new(old_server).lines();
-            let init = r#"{"id":1,"method":"initialize","params":{}}"#;
+            let init = if discovery {
+                r#"{"id":1,"method":"server/discover","params":{}}"#
+            } else {
+                r#"{"id":1,"method":"initialize","params":{}}"#
+            };
             let edit =
                 r#"{"id":2,"method":"tools/call","params":{"name":"command_run","arguments":{"id":"project.save"}}}"#;
             send.write_all(format!("{init}\n{edit}\n").as_bytes()).await.unwrap();
             assert_eq!(old.next_line().await.unwrap().unwrap(), init);
             assert_eq!(old.next_line().await.unwrap().unwrap(), edit);
+            old.get_mut().write_all(b"{\"id\":2,\"res").await.unwrap();
             drop(old);
             for _ in 0..2 {
-                assert!(replies.next_line().await.unwrap().unwrap().contains("-32001"));
+                let error: Value = serde_json::from_str(&replies.next_line().await.unwrap().unwrap()).unwrap();
+                assert_eq!(error["error"]["code"], -32001);
             }
             send.write_all(format!("{edit}\n").as_bytes()).await.unwrap();
             assert!(replies.next_line().await.unwrap().unwrap().contains("-32001"));
+            send.write_all(b"{\"id\":9,\"method\":\"ping\"}\n").await.unwrap();
+            let pong: Value = serde_json::from_str(&replies.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(pong, json!({"jsonrpc":"2.0","id":9,"result":{}}));
             let list =
                 r#"{"id":3,"method":"tools/call","params":{"name":"command_run","arguments":{"id":"project.list"}}}"#;
             send.write_all(format!("{list}\n").as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            let mut listener = Listener::bind(&key, Endpoint::Mcp).unwrap();
             let mut new = BufReader::new(listener.accept().await.unwrap());
             let mut hello = String::new();
             new.read_line(&mut hello).await.unwrap();
@@ -346,7 +407,13 @@ fn disconnected_edits_are_not_replayed_on_a_new_session() {
             new.get_mut().write_all(b"{\"id\":1,\"result\":{}}\n").await.unwrap();
             let (server, mut reply) = tokio::io::split(new);
             let mut requests = BufReader::new(server).lines();
-            assert!(requests.next_line().await.unwrap().unwrap().contains("notifications/initialized"));
+            if discovery {
+                let inventory: Value = serde_json::from_str(&requests.next_line().await.unwrap().unwrap()).unwrap();
+                assert_eq!(inventory["method"], "tools/list");
+                reply.write_all(b"{\"id\":\"pressure-reconnect\",\"result\":{\"tools\":[]}}\n").await.unwrap();
+            } else {
+                assert!(requests.next_line().await.unwrap().unwrap().contains("notifications/initialized"));
+            }
             assert_eq!(requests.next_line().await.unwrap().unwrap(), list);
             reply.write_all(b"{\"id\":3,\"result\":{}}\n").await.unwrap();
             assert!(replies.next_line().await.unwrap().unwrap().contains("\"id\":3"));
