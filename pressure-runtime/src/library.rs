@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod audio;
 mod inventory;
+mod jobs;
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{BufRead, BufReader};
@@ -109,24 +110,6 @@ fn publish(dir: &Path, name: &str, raw: &[u8]) -> R<PathBuf> {
     tmp.persist_noclobber(&target)?;
     Ok(target)
 }
-fn lyria(v: &V) -> R<V> {
-    if v["confirmed"] != true {
-        return Err("Approval required".into());
-    }
-    let input = prompt(v)?;
-    let dir = home()?.join("Lyria");
-    fs::create_dir_all(&dir)?;
-    let body = router(
-        json!({"model":"google/lyria-4","messages":[{"role":"user","content":input}],"modalities":["text","audio"],"audio":{"format":"mp3"},"stream":true}),
-    )?;
-    let data = music(body.into_reader())?;
-    let name = format!("Lyria - {}.mp3", Uuid::new_v4());
-    publish(&dir, &name, &data)?;
-    let mut result = files()?;
-    result["select"] = json!(format!("Full mix / {}", name.trim_end_matches(".mp3")));
-    result["message"] = json!(format!("Saved {name}"));
-    Ok(result)
-}
 fn fetch(tool: &str, args: V) -> R<V> {
     let temp = tempfile::tempdir()?;
     let mut cmd = command(&binary("Codex")?);
@@ -162,10 +145,10 @@ fn fetch(tool: &str, args: V) -> R<V> {
     }
     Ok(data)
 }
-fn download(id: &str) -> R<V> {
-    let ready = |p: PathBuf| json!({"ok":true,"message":"Ready. Refresh Stems to import.","id":id,"path":p});
+fn download(id: &str) -> R<jobs::ResultData> {
+    use jobs::ResultData;
     if let Some(p) = cached(id) {
-        return Ok(ready(p));
+        return Ok(ResultData::Cached(p));
     }
     let song = fetch("audio-retrieve", json!({"id":id}))?;
     if song["status"] != "complete" {
@@ -174,10 +157,10 @@ fn download(id: &str) -> R<V> {
     for fmt in ["wav", "mp3"] {
         let data = fetch("audio-download", json!({"id":id,"format":fmt}))?;
         if data["status"] == "requires_credit" {
-            return Ok(json!({"ok":false,"message":"Unlock this song in Suno first. No credits used."}));
+            return Ok(ResultData::Failed("Unlock this song in Suno first. No credits used."));
         }
         if data["status"] == "processing" {
-            return Ok(json!({"ok":false,"message":"Audio is being prepared. Retry shortly."}));
+            return Ok(ResultData::Failed("Audio is still being prepared by Suno."));
         }
         if matches!(data["reason"].as_str(), Some("plan_required" | "format_unsupported")) {
             continue;
@@ -212,7 +195,7 @@ fn download(id: &str) -> R<V> {
         if dir.canonicalize()?.parent() != Some(root.canonicalize()?.as_path()) {
             return Err("Bad folder".into());
         }
-        return Ok(ready(publish(&dir, &format!("Suno - {title}.{fmt}"), &raw)?));
+        return Ok(ResultData::Audio(dir.join(format!("Suno - {title}.{fmt}")), raw));
     }
     Err("No format".into())
 }
@@ -220,7 +203,7 @@ pub fn dispatch(v: &V) -> R<V> {
     let root = home()?;
     match v["op"].as_str().unwrap_or_default() {
         "studio_files" | "studio_takes" => files(),
-        "studio_lyria" => lyria(v),
+        "generation_submit" | "generation_cancel" | "generation_status" | "generation_list" => jobs::dispatch(&root, v),
         "studio_lyria_draft" => {
             let id = Uuid::new_v4();
             publish(&root.join("Drafts"), &format!("{id}.txt"), prompt(v)?.as_bytes())?;
@@ -272,7 +255,17 @@ pub fn dispatch(v: &V) -> R<V> {
             let songs:Vec<_>=items.iter().take(24).filter_map(|i|{let id=uid(&i["id"]).ok()?;Some(json!({"id":id,"title":clean(i["title"].as_str().unwrap_or("Untitled")),"status":i["status"],"path":cached(&id)}))}).collect();
             Ok(json!({"ok":true,"message":format!("{} results",songs.len()),"songs":songs}))
         }
-        "suno_import" => download(&uid(&v["audio_id"])?),
+        "suno_import" => {
+            let audio_id = uid(&v["audio_id"])?;
+            let mut response = jobs::dispatch(
+                &root,
+                &json!({"op":"generation_submit","provider":"suno",
+                "confirmed":true,"audio_id":audio_id,"id":Uuid::new_v4().to_string()}),
+            )?;
+            response["id"] = json!(audio_id);
+            response["ok"] = json!(response["state"] == "complete");
+            Ok(response)
+        }
         "suno_analysis" => {
             let data = fetch("audio-analysis", json!({"id":uid(&v["audio_id"])?}))?;
             Ok(
@@ -317,7 +310,7 @@ mod tests {
     }
     #[test]
     fn no_spend() {
-        assert!(lyria(&json!({"confirmed":1})).is_err());
+        assert!(jobs::request(&json!({"provider":"lyria","confirmed":1})).is_err());
         assert!(music(&b"data: {}"[..]).is_err());
         assert!(uid(&json!("../file")).is_err());
     }
