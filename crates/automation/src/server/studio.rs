@@ -5,6 +5,8 @@
 use super::*;
 use crate::attach::StudioHost;
 
+mod generation;
+
 pub(super) fn commands() -> Vec<Value> {
     let file = json!({"type":"string","pattern":"^[0-9a-f]{16}$","description":"Opaque file ID from studio.state"});
     let view = json!({"type":"string","enum":["arrangement","generation","agents","mastering"]});
@@ -69,6 +71,7 @@ pub(super) fn commands() -> Vec<Value> {
         list.push(json!({"id":id,"label":label,"target":"project","effect":effect,"params":params}));
     }
     list.extend(studio_files::commands());
+    list.extend(generation::commands());
     list
 }
 
@@ -104,6 +107,7 @@ fn valid(id: &str, p: &Value) -> bool {
         }
         "studio.waveform" => single && token(&p["file"], 16),
         "studio.import" => single && token(&p["review"], 32),
+        id if id.starts_with("studio.generation") => generation::valid(id, p),
         _ => false,
     }
 }
