@@ -154,6 +154,8 @@ fn exchanged_renderers_keep_distinct_plugin_instances_with_equal_device_ids() {
 fn control_panel_targets_the_current_owner_once_and_rejects_other_hosts() {
     let (owner, requests) = mpsc::channel();
     let mut live = Live {
+        requested_sample_rate: Some(48_000),
+        requested_buffer_frames: Some(128),
         owner,
         panel_pending: Arc::new(AtomicBool::new(false)),
         progress: Arc::new(Progress::default()),

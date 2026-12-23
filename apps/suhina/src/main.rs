@@ -329,7 +329,9 @@ fn main() -> ExitCode {
     // On Linux the window's app id names the desktop entry the packages install, so the
     // desktop shows its icon and name (ADR 0042 › 5). eframe would keep its storage in a folder
     // named after it: the storage file stays where it was.
-    let persistence_path = if cfg!(target_os = "linux") {
+    let persistence_path = if args.new_instance && std::env::var_os("PRESSURE_BENCH_OUTPUT").is_some() {
+        data_override().map(|dir| dir.join("app.ron"))
+    } else if cfg!(target_os = "linux") {
         viewport = viewport.with_app_id(LINUX_APP_ID);
         default_data_dir().map(|d| d.join("app.ron"))
     } else {

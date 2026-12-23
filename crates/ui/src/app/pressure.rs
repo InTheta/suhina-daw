@@ -10,6 +10,7 @@ use std::{
 };
 use suhina_session::Session;
 
+mod playback;
 mod studio;
 mod workspaces;
 use studio::Page;
@@ -45,6 +46,7 @@ pub(super) struct Engineer {
     checking: Option<Receiver<Result<Value, String>>>,
     request: String,
     health: Health,
+    pub(super) benchmark: Option<playback::Benchmark>,
     versions: Vec<(String, Vec<f64>)>,
     identity: Option<(Option<u32>, u64)>,
     last: Option<Instant>,
@@ -61,13 +63,32 @@ struct Health {
     latest: [u64; 4],
     description: String,
     worst: String,
+    frames: VecDeque<u64>,
+    timings: String,
 }
 impl Health {
     fn sample(&mut self, session: &Session, running: bool) {
         let Some(p) = session.player() else { return };
         let Some(o) = p.output_info() else { return };
         let (late, key, _) = p.plugin_misses();
-        self.description = format!("{} Hz   /   {} frames   /   {:.0} ms", o.sample_rate, o.engine_block, o.latency_ms);
+        self.description = format!(
+            "{} Hz   /   buffer {}   /   block {}   /   {:.1} ms",
+            o.sample_rate, o.buffer_frames, o.engine_block, o.latency_ms
+        );
+        let mut frames = self.frames.iter().copied().collect::<Vec<_>>();
+        let ui_p95 = playback::p95(&mut frames);
+        self.timings = format!(
+            "{} · {}\nOutput callbacks since reset ({}) · p95 {} / p99 {} / max {} µs · {} over budget\nUI work p95 {} µs (last {} frames)",
+            o.host,
+            o.device,
+            o.callback_count,
+            o.callback_p95_us,
+            o.callback_p99_us,
+            o.callback_max_us,
+            o.callback_deadline_misses,
+            ui_p95,
+            frames.len()
+        );
         let counts = [o.underruns, late, p.plugin_time().0, o.render_misses];
         if self.baseline.is_none() || counts.iter().zip(self.latest).any(|(x, y)| *x < y) {
             self.baseline = Some(counts);
@@ -94,6 +115,7 @@ impl Health {
         let [under, late, busy, render] = self.delta();
         let status = if under + late + busy + render == 0 { "Audio diagnostics" } else { "Check audio timing" };
         ui.collapsing(status, |ui| {
+            ui.label(&self.timings);
             ui.label(format!("Captured playback · {under} underruns, {render} late renders"));
             ui.label(format!("Plug-ins · {late} late, {busy} unsent"));
             let base = self.baseline.unwrap_or_default();
@@ -380,11 +402,16 @@ impl Engineer {
     pub(super) fn for_desktop() -> Self {
         let enabled = std::env::var_os("PRESSURE_STUDIO").is_some()
             || std::env::current_exe().is_ok_and(|p| p.with_file_name("pressure-runtime.exe").is_file());
-        Self { studio_enabled: enabled, ..Self::default() }
+        Self {
+            studio_enabled: enabled,
+            benchmark: enabled.then(playback::Benchmark::from_env).flatten(),
+            ..Self::default()
+        }
     }
     fn reset_capture(&mut self, key: Option<(Option<u32>, u64)>) {
         *self = Self {
             identity: key,
+            benchmark: self.benchmark.take(),
             studio: std::mem::take(&mut self.studio),
             workspace: std::mem::take(&mut self.workspace),
             studio_enabled: self.studio_enabled,

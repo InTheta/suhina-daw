@@ -341,9 +341,20 @@ pub struct InputInfo {
 pub struct OutputInfo {
     pub host: String,
     pub device: String,
+    /// User preferences before device negotiation and fallback. None selects the default.
+    pub requested_sample_rate: Option<u32>,
+    pub requested_buffer_frames: Option<u32>,
     pub sample_rate: u32,
     /// Frames the device asks for per callback, as last measured (0 before the first).
     pub buffer_frames: u32,
+    /// Output callback execution times since opening or the last measurement reset.
+    /// Percentiles are histogram upper bounds, capped at the measured maximum.
+    pub callback_count: u64,
+    pub callback_p95_us: u64,
+    pub callback_p99_us: u64,
+    pub callback_max_us: u64,
+    /// Callbacks taking longer than their own frame count divided by the output sample rate.
+    pub callback_deadline_misses: u64,
     /// Frames the engine renders per block.
     pub engine_block: u32,
     pub exclusive: bool,
@@ -393,8 +404,15 @@ impl OutputInfo {
         json!({
             "host": self.host,
             "device": self.device,
+            "requested_sample_rate": self.requested_sample_rate,
+            "requested_buffer_frames": self.requested_buffer_frames,
             "sample_rate": self.sample_rate,
             "buffer_frames": self.buffer_frames,
+            "callback_count": self.callback_count,
+            "callback_p95_us": self.callback_p95_us,
+            "callback_p99_us": self.callback_p99_us,
+            "callback_max_us": self.callback_max_us,
+            "callback_deadline_misses": self.callback_deadline_misses,
             "engine_block": self.engine_block,
             "exclusive": self.exclusive,
             "latency_ms": (self.latency_ms * 100.0).round() / 100.0,
@@ -443,6 +461,8 @@ impl OutputInfo {
 /// A playing output's live numbers, read from the main thread.
 pub trait LiveOutput: Send + Sync {
     fn info(&self) -> OutputInfo;
+    /// Begin a fresh callback timing window. Underruns and render diagnostics remain cumulative.
+    fn reset_callback_stats(&self) {}
     /// Whether a native panel request still owns the audio thread.
     fn control_panel_open(&self) -> bool {
         false
@@ -981,6 +1001,15 @@ mod tests {
         assert_eq!(cued.describe(), "Speakers (WASAPI, exclusive, 44100 Hz, 512 frames, cue on 3/4)");
         assert_eq!(info.to_json()["latency_ms"], json!(23.46));
         let diagnostics = OutputInfo {
+            requested_sample_rate: Some(48_000),
+            requested_buffer_frames: Some(128),
+            sample_rate: 44_100,
+            buffer_frames: 512,
+            callback_count: 100,
+            callback_p95_us: 5,
+            callback_p99_us: 7,
+            callback_max_us: 12000,
+            callback_deadline_misses: 1,
             input_diagnostics: suhina_engine::InputSnapshot {
                 short_reads: vec![[1, 256, 1024]],
                 backlog_drops: 2,
@@ -991,6 +1020,15 @@ mod tests {
         }
         .to_json();
         assert_eq!(diagnostics["input_short_reads"], json!([[1, 256, 1024]]));
+        assert_eq!(diagnostics["requested_sample_rate"], 48_000);
+        assert_eq!(diagnostics["requested_buffer_frames"], 128);
+        assert_eq!(diagnostics["sample_rate"], 44_100);
+        assert_eq!(diagnostics["buffer_frames"], 512);
+        assert_eq!(diagnostics["callback_count"], 100);
+        assert_eq!(diagnostics["callback_p95_us"], 5);
+        assert_eq!(diagnostics["callback_p99_us"], 7);
+        assert_eq!(diagnostics["callback_max_us"], 12000);
+        assert_eq!(diagnostics["callback_deadline_misses"], 1);
         assert_eq!(diagnostics["input_backlog_drops"], json!(2));
         assert_eq!(diagnostics["input_backlog_frames"], json!(4096));
         assert_eq!(diagnostics["render_diagnostics"], json!([100, 99, 104, 3, 4, 1]));

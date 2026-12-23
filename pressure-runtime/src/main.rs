@@ -2,6 +2,7 @@
 //! Pressure desktop worker and stdio source server. Never runs on the audio thread.
 #![forbid(unsafe_code)]
 mod agents;
+mod benchmark;
 mod library;
 mod recover;
 mod rpc;
@@ -175,6 +176,9 @@ fn dispatch(v: &V) -> R<V> {
     }
 }
 fn main() -> R<()> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("benchmark")) {
+        return benchmark::run();
+    }
     if let Some(real) = env::var_os("PRESSURE_REAL_APPDATA") {
         // Start a clean worker with the normal provider profile. The DAW keeps its own settings.
         let code = Command::new(env::current_exe()?)

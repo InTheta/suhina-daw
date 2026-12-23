@@ -41,6 +41,13 @@ pub(super) struct Workspace {
     owner: Option<u32>,
 }
 impl Workspace {
+    pub(super) fn benchmark_view(&mut self, mastering: bool, set: bool) -> bool {
+        let target = if mastering { View::Mastering } else { View::Arrangement };
+        if set {
+            self.view = target;
+        }
+        self.view == target
+    }
     pub(super) fn full(&self) -> bool {
         self.view != View::Arrangement
     }

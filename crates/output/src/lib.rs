@@ -48,6 +48,7 @@
 //! host (`input`, ADR 0017). `open_chosen` gives a `Player` whose stream lives on its own thread;
 //! `DeviceOutput` is the session's `AudioSystem`. The only code that opens an audio device.
 
+mod callback;
 pub mod devices;
 #[cfg(windows)]
 mod exclusive;
@@ -106,6 +107,7 @@ mod transition;
 /// State the audio callback shares with the main thread.
 #[derive(Default)]
 pub struct Progress {
+    callbacks: callback::Timings,
     transition: transition::Control,
     frames: AtomicU64,
     underruns: AtomicU64,
@@ -1462,6 +1464,8 @@ static OUTPUT_OCCUPIED: std::sync::LazyLock<Arc<AtomicBool>> =
 
 /// What a playing output runs with, for `audio.info`.
 struct Live {
+    requested_sample_rate: Option<u32>,
+    requested_buffer_frames: Option<u32>,
     owner: mpsc::Sender<OwnerRequest>,
     panel_pending: Arc<AtomicBool>,
     progress: Arc<Progress>,
@@ -1479,6 +1483,10 @@ struct Live {
 }
 
 impl LiveOutput for Live {
+    fn reset_callback_stats(&self) {
+        self.progress.callbacks.reset();
+    }
+
     fn control_panel_open(&self) -> bool {
         self.panel_pending.load(Ordering::Acquire)
     }
@@ -1505,7 +1513,9 @@ impl LiveOutput for Live {
     }
 
     fn info(&self) -> OutputInfo {
-        OutputInfo {
+        let mut info = OutputInfo {
+            requested_sample_rate: self.requested_sample_rate,
+            requested_buffer_frames: self.requested_buffer_frames,
             host: self.host.clone(),
             device: self.device.clone(),
             sample_rate: self.sample_rate,
@@ -1539,7 +1549,9 @@ impl LiveOutput for Live {
             .map(|counter| counter.load(Ordering::Relaxed)),
             // The player fills in the engine's render threads and their missed blocks.
             ..OutputInfo::default()
-        }
+        };
+        self.progress.callbacks.summarize(&mut info);
+        info
     }
 }
 
@@ -1622,6 +1634,8 @@ pub fn open_chosen(
                 let panel_pending = Arc::new(AtomicBool::new(false));
                 let watched = Arc::clone(&progress);
                 let live = Live {
+                    requested_sample_rate: choice.sample_rate,
+                    requested_buffer_frames: choice.buffer_frames,
                     owner: owner_requests,
                     panel_pending: Arc::clone(&panel_pending),
                     progress,
@@ -1846,10 +1860,12 @@ where
         .build_output_stream(
             config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+                let timing = on_data.callbacks.start();
                 let timestamp = info.timestamp();
                 let device_delay = timestamp.playback.duration_since(timestamp.callback);
                 let queued = ring.slots() / RING_CHANNELS;
-                on_data.set_callback_frames(data.len() / channels.max(1));
+                let callback_frames = data.len() / channels.max(1);
+                on_data.set_callback_frames(callback_frames);
                 on_data.set_latency(measure_latency(queued, device_delay, sample_rate));
                 for block in data.chunks_mut(MAX_DEVICE_FRAMES * channels) {
                     let frames = block.len() / channels;
@@ -1858,6 +1874,7 @@ where
                     write_frames(block, channels, ringed, cue);
                     on_data.add_frames(frames);
                 }
+                on_data.callbacks.finish(timing, callback_frames, sample_rate);
             },
             move |err: cpal::Error| match err.kind() {
                 // The driver was late (an ASIO overload): heard as a dropout, counted as one.
