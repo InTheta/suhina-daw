@@ -20,6 +20,11 @@ enum View {
 pub(super) struct Workspace {
     view: View,
     goal: String,
+    access: bool,
+    pending_connections: usize,
+    clients: usize,
+    probe: Option<Receiver<Result<Value, String>>>,
+    last_read: Option<(Instant, Value)>,
     grant: Option<(String, std::time::Instant)>,
     consent: bool,
     task: Option<Receiver<Result<Value, String>>>,
@@ -34,6 +39,16 @@ impl Workspace {
         self.view != View::Arrangement
     }
     fn receive(&mut self, ui: &Ui) {
+        if let Some(rx) = &self.probe {
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(Duration::from_millis(150)),
+                result => {
+                    self.last_read = Some((Instant::now(), result.ok().and_then(Result::ok).unwrap_or_default()));
+                    self.probe = None;
+                    self.grant = None;
+                }
+            }
+        }
         let Some(rx) = &self.task else { return };
         match rx.try_recv() {
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -51,6 +66,55 @@ impl Workspace {
         }
         self.grant = None;
         self.task = None;
+    }
+    fn connection_panel(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>) {
+        let title = s.source().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("Unsaved project");
+        ui.label(format!("Tab {} · {title}", id.unwrap_or_default()));
+        if !self.access {
+            ui.small("Editor access off · Enable AI agents in Settings");
+        } else if self.pending_connections > 0 {
+            ui.small("Waiting for connection approval in the editor");
+        } else {
+            ui.small(format!("Editor ready · {} MCP clients · External host status unknown", self.clients));
+        }
+        if button_if(ui, "Check local MCP", self.access && self.probe.is_none() && self.task.is_none() && id.is_some())
+            .on_hover_text("Read this tab and local takes once. No provider call or edits.")
+            .clicked()
+            && let Ok(info) = s.execute("project.info", &json!({}))
+        {
+            let mut bytes = [0; 16];
+            if getrandom::fill(&mut bytes).is_err() {
+                self.notice = "Could not create probe key".into();
+                return;
+            }
+            let key = format!("{:032x}", u128::from_le_bytes(bytes));
+            let payload = json!({"op":"connection_probe","task_key":key,"target":{"project":id,"identity":info["project_id"],"editor":info["editor_instance"],"source":info["source"]}});
+            let (tx, rx) = channel();
+            if std::thread::Builder::new()
+                .name("studio-probe".into())
+                .spawn(move || {
+                    let _ = tx.send(review(payload));
+                })
+                .is_ok()
+            {
+                self.last_read = None;
+                self.target = id;
+                self.probe = Some(rx);
+                self.grant = Some((key, Instant::now()));
+                ui.ctx().request_repaint();
+            }
+        }
+        if self.probe.is_some() {
+            ui.small("Reading local MCP…");
+        } else if let Some((at, result)) = &self.last_read {
+            let editor =
+                if result["checked"] == true { "Tab verified" } else { "Read failed · Check approval or tab" };
+            let sources = result["files"]
+                .as_u64()
+                .map_or_else(|| "Sources unavailable".to_string(), |n| format!("{n} local takes"));
+            ui.small(format!("{editor} · {sources} · {}s ago", at.elapsed().as_secs()));
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
     }
     fn control(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>, name: &str, ready: bool) {
         ui.heading("Live control");
@@ -72,6 +136,8 @@ impl Workspace {
             self.consent = !self.consent;
         }
         let can = ready
+            && self.access
+            && self.probe.is_none()
             && self.consent
             && self.task.is_none()
             && !self.goal.trim().is_empty()
@@ -88,7 +154,7 @@ impl Workspace {
                     return;
                 };
                 let key = format!("{:032x}", u128::from_le_bytes(bytes));
-                let payload = json!({"op":"control","task_key":key,"consent":true,"provider":name,"request":self.goal,"project":id,"identity":info["project_id"],"source":info["source"],"main":main});
+                let payload = json!({"op":"control","task_key":key,"consent":true,"provider":name,"request":self.goal,"project":id,"editor":info["editor_instance"],"identity":info["project_id"],"source":info["source"],"main":main});
                 let (tx, rx) = channel();
                 if std::thread::Builder::new()
                     .name("studio-controller".into())
@@ -224,9 +290,20 @@ fn workspace_sections(ui: &mut Ui, view: View, mut draw: impl FnMut(&mut Ui, usi
 }
 
 impl Engineer {
+    pub(in crate::app) fn connection_state(&mut self, enabled: bool, pending: usize, clients: usize) {
+        let w = &mut self.workspace;
+        w.access = enabled;
+        w.pending_connections = pending;
+        w.clients = clients;
+        if !enabled {
+            w.grant = None;
+            w.consent = false;
+            w.last_read = None;
+        }
+    }
     pub(in crate::app) fn consume_task(&mut self, key: &str, active: Option<u32>) -> bool {
         let w = &mut self.workspace;
-        w.task.is_some()
+        (w.task.is_some() || w.probe.is_some())
             && w.target.is_some()
             && w.target == active
             && w.grant.take_if(|(expected, issued)| expected == key && issued.elapsed().as_secs() < 220).is_some()
@@ -300,6 +377,9 @@ impl Engineer {
     ) -> bool {
         if self.workspace.owner != id {
             self.workspace.owner = id;
+            self.workspace.probe = None;
+            self.workspace.last_read = None;
+            self.workspace.grant = None;
             self.workspace.selected = 0;
             self.workspace.consent = false;
             self.workspace.notice.clear();
@@ -329,6 +409,7 @@ impl Engineer {
             }
             (View::Agents, 0) => {
                 ui.heading("Agent connection");
+                self.workspace.connection_panel(ui, s, id);
                 let before = self.provider;
                 self.providers(ui);
                 if before != self.provider {
