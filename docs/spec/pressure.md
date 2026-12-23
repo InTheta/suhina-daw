@@ -32,8 +32,8 @@ session. Opening the view sends nothing. A button requests account usage or rece
 When authentication is required the user can start browser sign-in. These actions run off the UI
 thread and send no project data. They cannot generate music or spend credits.
 
-Recent songs lists up to eight results. Prepare requests a local audio file through
-the helper without authorising a charge. Link file accepts an absolute path to the
+Recent songs lists up to 24 results. Prepare stages an unlocked audio request
+for review in Create without authorising a charge. Link file accepts an absolute path to the
 user's own local audio for the current list. Drag a ready song to use the browser's
 ordinary audio drop targets, snap and undo. Downloading alone never adds a clip.
 
@@ -148,8 +148,10 @@ F10 has Stems, Suno, Create, Agents and Master views. Local audio is staged outs
 the project. Selection is per take. Add uses the browser's guarded new-track drop
 at beat zero with separate lanes. A completed provider job never edits a project.
 Suno retrieval uses existing group and clip IDs and does not authorize credit use.
-Lyria generation needs an explicit per-request confirmation. Only prompt text
-leaves the workspace for generation. Master lists the current Main chain and
+Suno and Lyria prompt jobs require a separate per-request cost confirmation.
+The model receives the prompt without project audio. See the [attached generation
+commands](../../pressure-runtime/README.md#generation-over-attached-mcp) for how
+to query job receipts, cancel, recover after restart and audition a result. Master lists the current Main chain and
 appends a chosen built-in or an enabled effect from plugin.list using device.add
 or device.addPlugin. Comparisons lock these edits.
 

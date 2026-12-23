@@ -41,6 +41,9 @@ impl App {
         } else if id != "studio.state" && id != "studio.stop" && !self.engineer.workspace.generation() {
             return Err("Select Generation with studio.workspace first".into());
         }
+        if id.starts_with("studio.generation") {
+            return self.engineer.studio.generation(id, params, &ctx);
+        }
         if id == "studio.import" && self.pending_drop.is_some() {
             return Err("Wait for the current import to finish.".into());
         }

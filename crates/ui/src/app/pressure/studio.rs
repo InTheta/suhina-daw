@@ -11,6 +11,7 @@ use crate::kit::{
 };
 use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
 
+mod jobs;
 mod takes;
 mod waves;
 use takes::{Take, TakeFile};
@@ -130,6 +131,7 @@ pub(in crate::app) struct Studio {
     pub(super) filter: String,
     takes: BTreeMap<Take, Vec<TakeFile>>,
     active: Take,
+    jobs: jobs::Jobs,
     prompt: String,
     confirmed: bool,
     pending: Option<Receiver<Result<Value, String>>>,
@@ -169,6 +171,7 @@ impl Studio {
         self.poll(ui);
     }
     pub(super) fn poll(&mut self, ui: &mut Ui) {
+        self.poll_jobs(ui.ctx());
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(Ok(v)) => {
@@ -206,6 +209,7 @@ impl Studio {
         }
         if let Some(text) = v["draft"].as_str() {
             self.confirmed = false;
+            self.invalidate_job();
             self.prompt = text.chars().take(4000).collect();
         }
         if let Some(rows) = v["files"].as_array() {
@@ -232,47 +236,7 @@ impl Studio {
         }
     }
     pub(super) fn create(&mut self, ui: &mut Ui) {
-        ui.strong("Lyria 4 / OpenRouter");
-        ui.small("Uses your OpenRouter key. Set it with OpenRouter key.cmd in StudioLab.");
-        if button_if(ui, "Load latest MCP draft", self.pending.is_none())
-            .on_disabled_hover_text("Request in progress")
-            .clicked()
-        {
-            self.confirmed = false;
-            self.submit(ui, json!({"op":"studio_draft"}));
-        }
-        ui.label("Describe a song or instrumental. Only this text is sent. Results go to your Music folder.");
-        if text_input(
-            ui,
-            egui::TextEdit::multiline(&mut self.prompt)
-                .desired_rows(5)
-                .char_limit(4000)
-                .hint_text("Tempo, key, instrumentation, arrangement..."),
-        )
-        .changed()
-        {
-            self.confirmed = false;
-        }
-        if check_box(ui, "Authorize one paid generation", self.confirmed).clicked() {
-            self.confirmed = !self.confirmed;
-        }
-        let disabled = if self.pending.is_some() {
-            Some("Request in progress")
-        } else if self.prompt.trim().is_empty() {
-            Some("Describe the music to generate first")
-        } else if !self.confirmed {
-            Some("Authorize one paid generation before sending this prompt")
-        } else {
-            None
-        };
-        if button_if(ui, "Generate audio", disabled.is_none())
-            .on_disabled_hover_text(disabled.unwrap_or_default())
-            .clicked()
-        {
-            self.confirmed = false;
-            self.submit(ui, json!({"op":"studio_lyria","prompt":self.prompt,"confirmed":true}));
-        }
-        ui.label(&self.status);
+        self.job_panel(ui);
     }
     fn master(&mut self, ui: &mut Ui, s: &Session) {
         let Some(main) = s.project().main_channel() else {

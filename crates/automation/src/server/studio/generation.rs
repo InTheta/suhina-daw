@@ -46,7 +46,13 @@ pub(super) fn commands() -> Vec<Value> {
             json!({"id":uuid}),
             json!(["id"]),
         ),
-        ("studio.generationList", "List generation jobs for the active project.", "read", json!({}), json!([])),
+        (
+            "studio.generationList",
+            "List recent local Studio jobs across the shared take library.",
+            "read",
+            json!({}),
+            json!([]),
+        ),
         (
             "studio.generationPreview",
             "Preview a completed job without importing it into the arrangement.",

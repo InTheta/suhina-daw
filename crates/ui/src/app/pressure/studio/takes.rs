@@ -17,14 +17,14 @@ pub(super) struct Take {
 
 pub(super) struct TakeFile {
     item: Option<BrowserItem>,
-    path: Option<PathBuf>,
-    name: String,
+    pub(super) path: Option<PathBuf>,
+    pub(super) name: String,
     selected: bool,
     stamp: Option<(u64, SystemTime)>,
     detail: String,
     seconds: f64,
     metadata: Value,
-    unavailable: Option<String>,
+    pub(super) unavailable: Option<String>,
 }
 
 fn stamp(row: &Value) -> Option<(u64, SystemTime)> {
@@ -172,7 +172,12 @@ fn import(rows: &[TakeFile], single: bool) -> Result<TakeImport, &'static str> {
 
 impl Studio {
     pub(in crate::app) fn set_destination(&mut self, target: Option<(u32, u64)>, name: &str) {
-        if self.destination != target {
+        if self.destination != target || self.destination_name != name {
+            self.jobs = Default::default();
+            self.prompt.clear();
+            self.confirmed = false;
+            self.pending = None;
+            self.status.clear();
             self.take_review = None;
             self.stop_cue();
             self.take_import = None;

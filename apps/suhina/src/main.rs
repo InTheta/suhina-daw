@@ -130,6 +130,9 @@ fn endpoints(
     let repaint = std::sync::Arc::clone(repaint);
     let wake: suhina_automation::Wake = std::sync::Arc::new(move || {
         if let Some(ctx) = repaint.get() {
+            // The native editor drains the queue in draw. Windows skips that pass
+            // when minimized. Ask for one background frame per endpoint wake.
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
         }
     });
@@ -519,6 +522,16 @@ impl eframe::App for Window {
             // a theme's see-through colors then read dark, never as the white behind the window.
             let [r, g, b, _] = visuals.panel_fill.to_array();
             eframe::egui::Color32::from_rgba_premultiplied(r, g, b, 255).to_normalized_gamma_f32()
+        }
+    }
+
+    fn logic(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
+        // A hidden window can receive logic-only passes. Service the same queue
+        // without raising the window or changing the usual authorization path.
+        if ctx.input(|i| i.viewport().visible() == Some(false)) && self.start_up.is_none() && self.app.studio_enabled()
+        {
+            self.serve_agents(ctx);
+            self.answer_agents();
         }
     }
 

@@ -530,7 +530,7 @@ impl Engineer {
         workspace_sections(ui, view, |ui, section| match (view, section) {
             (View::Generation, 0) => {
                 ui.heading("Suno library");
-                self.suno.draw(ui, drag, &mut self.studio.add);
+                self.suno.draw(ui, drag, &mut self.studio);
             }
             (View::Generation, 1) => {
                 ui.heading("Stem import");

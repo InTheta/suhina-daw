@@ -289,7 +289,7 @@ impl Suno {
         self.waiting = None;
     }
 
-    fn draw(&mut self, ui: &mut Ui, drag: &mut Option<Vec<BrowserItem>>, add: &mut Option<Vec<BrowserItem>>) {
+    fn draw(&mut self, ui: &mut Ui, drag: &mut Option<Vec<BrowserItem>>, studio: &mut studio::Studio) {
         use crate::kit::{controls::button_if, widgets::text_input};
         use studio::Action;
         self.poll(ui.ctx());
@@ -353,7 +353,7 @@ impl Suno {
                         if let Some(item) = &song.item
                             && Action::Add.draw(ui, true).clicked()
                         {
-                            *add = Some(vec![item.clone()]);
+                            studio.add = Some(vec![item.clone()]);
                         }
                         if !self.group.trim().is_empty()
                             && button_if(ui, "Load stems", self.waiting.is_none()).clicked()
@@ -395,7 +395,9 @@ impl Suno {
                 self.request(ui, json!({"op":"studio_group","audio_id":id,"group_id":self.group.trim()}));
             }
             if let Some(id) = prepare {
-                self.request(ui, json!({"op":"suno_import","audio_id":id}));
+                studio.job_action(ui, "studio.generationDraft", json!({"provider":"suno","audio_id":id}));
+                studio.page = studio::Page::Create;
+                self.message = "Review the unlocked audio in Create audio.".into();
             }
         });
     }
@@ -838,7 +840,7 @@ impl Engineer {
                 self.studio.tabs(ui, s.comparing_mix());
                 self.suno.poll(ui.ctx());
                 match self.studio.page {
-                    Page::Suno => return self.suno.draw(ui, drag, &mut self.studio.add),
+                    Page::Suno => return self.suno.draw(ui, drag, &mut self.studio),
                     Page::Stems | Page::Create | Page::Master => return self.studio.draw(ui, s),
                     Page::Agents => {}
                 }
@@ -996,7 +998,7 @@ mod suno_tests {
         panel.receive_songs(&json!({"ok":true,"songs":[{"title":"Orbit","id":"test","path":path}]}));
         let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(314., 640.)).build_ui_state(
             |ui, state: &mut (Suno, Option<Vec<BrowserItem>>, studio::Studio)| {
-                state.0.draw(ui, &mut state.1, &mut state.2.add);
+                state.0.draw(ui, &mut state.1, &mut state.2);
             },
             (panel, None, studio::Studio::default()),
         );
