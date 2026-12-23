@@ -12,6 +12,7 @@ pub(super) struct Jobs {
     suno: bool,
     request: Option<(String, Receiver<Result<Value, String>>)>,
     result: Value,
+    library_update: Option<Value>,
     error: Option<String>,
 }
 
@@ -221,8 +222,16 @@ impl Studio {
             _ => return Err("Unknown generation action".into()),
         }
         ctx.request_repaint();
-        Ok(json!({"job":self.jobs.current.clone().map(visible_job),"pending":self.jobs.busy(),
-            "jobs":self.jobs.history,"result":self.jobs.result,"error":self.jobs.error,"project":self.destination.map(|d|d.0)}))
+        Ok(self.generation_snapshot())
+    }
+
+    pub(in crate::app) fn generation_snapshot(&self) -> Value {
+        json!({"job":self.jobs.current.clone().map(visible_job),"pending":self.jobs.busy(),
+            "jobs":self.jobs.history,"result":self.jobs.result,"error":self.jobs.error,"project":self.destination.map(|d|d.0)})
+    }
+
+    pub(in crate::app::pressure) fn take_library_update(&mut self) -> Option<Value> {
+        self.jobs.library_update.take()
     }
 
     pub(super) fn poll_jobs(&mut self, ctx: &egui::Context) {
@@ -313,6 +322,9 @@ impl Studio {
                     self.jobs.suno = false;
                     self.receive(&v);
                 }
+                if v["songs"].is_array() {
+                    self.jobs.library_update = Some(v.clone());
+                }
                 if let Some(rows) = v["songs"].as_array_mut() {
                     for row in rows {
                         if let Some(obj) = row.as_object_mut() {
@@ -352,6 +364,15 @@ mod tests {
         assert!(studio.jobs.current.is_none());
         assert!(studio.change_job("studio.generationSubmit", &p).is_err());
     }
+    #[test]
+    fn remote_library_results_update_the_picker_once_and_keep_paths_local() {
+        let mut s = Studio::default();
+        s.finish_job("suno_library", json!({"ok":true,"songs":[{"title":"Mix","path":"private"}]})).unwrap();
+        assert!(s.generation_snapshot()["result"]["songs"][0]["path"].is_null());
+        assert_eq!(s.take_library_update().unwrap()["songs"][0]["path"], "private");
+        assert!(s.take_library_update().is_none());
+    }
+
     #[test]
     fn a_late_result_cannot_follow_the_user_to_another_tab() {
         let mut s = Studio::default();

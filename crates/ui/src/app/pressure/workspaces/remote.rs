@@ -23,6 +23,11 @@ impl App {
         let ctx = self.frame_ctx.clone().ok_or("Editor is starting")?;
         let name = self.projects.active().and_then(|p| self.projects.name(p)).unwrap_or("Untitled");
         self.engineer.studio.set_destination(Some(target), name);
+        // A provider can briefly raise a sign-in or approval dialog. Keep read-only
+        // polling available without advancing the worker or answering the dialog.
+        if id == "studio.generationStatus" && params.get("id").is_none() && self.dialog_holds_actions() {
+            return Ok(self.engineer.studio.generation_snapshot());
+        }
         if id != "studio.state" && id != "studio.stop" && (self.dialog_holds_actions() || self.settings_open) {
             return Err("Finish the open editor dialog first".into());
         }

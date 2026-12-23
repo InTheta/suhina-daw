@@ -519,6 +519,9 @@ impl Engineer {
             self.studio.notice.clear();
         }
         self.studio.poll(ui);
+        if let Some(update) = self.studio.take_library_update() {
+            self.suno.receive_songs(&update);
+        }
         self.suno.poll(ui.ctx());
         let mut changed = strip(ui, s, &mut self.workspace);
         if s.arrangement_versions().1.is_some() {
