@@ -295,6 +295,7 @@ impl Studio {
                     .map(PathBuf::from)
                     .ok_or("No published audio")?;
                 let rows = v["files"].as_array().ok_or("Missing take inventory")?;
+                self.library = Default::default();
                 self.load_takes(rows, None);
                 self.loaded = true;
                 let (take, index, row) = self

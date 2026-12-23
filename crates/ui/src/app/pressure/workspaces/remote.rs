@@ -46,6 +46,9 @@ impl App {
         } else if id != "studio.state" && id != "studio.stop" && !self.engineer.workspace.generation() {
             return Err("Select Generation with studio.workspace first".into());
         }
+        if matches!(id, "studio.browse" | "studio.collect") {
+            return self.engineer.studio.library_command(id, params, &ctx);
+        }
         if id.starts_with("studio.generation") {
             return self.engineer.studio.generation(id, params, &ctx);
         }

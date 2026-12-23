@@ -131,12 +131,15 @@ impl Studio {
             .iter()
             .map(|(t, rows)| {
                 json!({
-                    "take":opaque(t),"name":display(&t.name),"full_mix":t.full_mix,"count":rows.len()
+                    "take":opaque(t),"name":display(&t.name),"full_mix":t.full_mix,"count":rows.len(),
+                    "source":rows.first().and_then(|r|r.metadata["source"].as_str()).map(display),
+                    "matches":self.library.matches(t,rows)
                 })
             })
             .collect();
         let active = self.takes.get_key_value(&self.active).map(|(take, _)| opaque(take));
         Ok(json!({
+            "filters":self.library.filters(),"matches":takes.iter().filter(|t|t["matches"]==true).collect::<Vec<_>>(),
             "takes":takes,"take":active,"name":display(&self.active.name),"files":files,
             "selected":selected,"selected_count":selected.len(),"selection_limit":if self.active.full_mix {1} else {MAX_STEMS},
             "review":self.take_review.as_ref().map(|(id,_)|id),
@@ -237,6 +240,7 @@ impl Studio {
                 if candidates.next().is_some() {
                     return Err("Ambiguous name. Use the take ID.".into());
                 }
+                self.library.reset_filters();
                 self.select_take(take);
             }
             "studio.select" => self.remote_select(params, home)?,

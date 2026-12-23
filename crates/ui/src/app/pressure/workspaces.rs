@@ -536,7 +536,7 @@ impl Engineer {
                 self.suno.draw(ui, drag, &mut self.studio);
             }
             (View::Generation, 1) => {
-                ui.heading("Stem import");
+                ui.heading("Audio library");
                 self.studio.stems(ui);
             }
             (View::Generation, 2) => {

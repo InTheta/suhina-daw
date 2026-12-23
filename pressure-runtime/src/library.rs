@@ -1,6 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod audio;
+mod collect;
 mod inventory;
 mod jobs;
 use super::*;
@@ -203,6 +204,7 @@ pub fn dispatch(v: &V) -> R<V> {
     let root = home()?;
     match v["op"].as_str().unwrap_or_default() {
         "studio_files" | "studio_takes" => files(),
+        "studio_collect" => Ok(collect::dispatch(&root, v)),
         "generation_submit" | "generation_cancel" | "generation_status" | "generation_list" => jobs::dispatch(&root, v),
         "studio_lyria_draft" => {
             let id = Uuid::new_v4();

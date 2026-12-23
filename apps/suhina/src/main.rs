@@ -678,6 +678,18 @@ impl Window {
         if let Some(path) = self.app.take_saved_path() {
             self.remember(&path);
         }
+        if let Some(stems) = self.app.take_studio_audio_picker() {
+            let title = if stems { "Load a stem set" } else { "Load full tracks" };
+            if let Some(paths) = rfd::FileDialog::new()
+                .set_title(title)
+                .set_parent(frame)
+                .add_filter("WAV or MP3", &["wav", "mp3"])
+                .pick_files()
+            {
+                self.app.stage_studio_audio(stems, paths);
+            }
+            ui.ctx().request_repaint();
+        }
         if let Some(request) = self.app.take_pick_request()
             && let Some(path) = pick(&request, frame)
         {

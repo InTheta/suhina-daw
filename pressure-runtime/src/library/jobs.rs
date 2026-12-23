@@ -5,6 +5,7 @@
 use super::*;
 use validation::Staged;
 mod validation;
+pub(super) use validation::validate;
 
 pub(super) enum ResultData {
     Cached(PathBuf),

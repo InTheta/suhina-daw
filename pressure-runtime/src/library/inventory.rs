@@ -67,7 +67,7 @@ fn entry(path: PathBuf, source: &'static str, id: String, group: Option<&(String
     Entry { path: Some(path), name, source, label, part, full, id }
 }
 
-pub(super) fn list(root: &Path) -> V {
+fn entries(root: &Path) -> Vec<Entry> {
     let mut entries = vec![];
     let mut known = groups(root);
     let suno = root.join("Suno");
@@ -96,6 +96,37 @@ pub(super) fn list(root: &Path) -> V {
             entries.push(entry(path, source, id, None));
         }
     }
+    let local = root.join("Local");
+    if !local.is_symlink() {
+        for folder in paths(&local, 4096).filter(|p| p.is_dir()) {
+            let Some((collection, tracks, names)) = collect::read(&folder) else { continue };
+            for name in names {
+                let label = if tracks {
+                    format!("Local tracks / {collection} / {name}")
+                } else {
+                    format!("Local stems / {collection}")
+                };
+                entries.push(Entry {
+                    path: Some(folder.join(&name)),
+                    source: "Local",
+                    full: tracks,
+                    part: name.clone(),
+                    id: collection.clone(),
+                    label,
+                    name,
+                });
+            }
+        }
+    }
+    entries
+}
+
+pub(super) fn count(root: &Path) -> usize {
+    entries(root).len()
+}
+
+pub(super) fn list(root: &Path) -> V {
+    let mut entries = entries(root);
     entries.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
     // A duplicate part makes the entire inferred take ambiguous. Never assign
     // the other parts to one duplicate by directory order.

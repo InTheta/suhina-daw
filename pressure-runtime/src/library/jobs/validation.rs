@@ -9,7 +9,7 @@ use symphonia::core::{
     meta::MetadataOptions,
 };
 
-fn validate(path: &Path, extension: &str) -> R<f64> {
+pub(in crate::library) fn validate(path: &Path, extension: &str) -> R<f64> {
     let file = fs::File::open(path)?;
     let len = file.metadata()?.len();
     if !(45..=400_000_000).contains(&len) {
