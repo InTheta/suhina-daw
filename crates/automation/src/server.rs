@@ -47,6 +47,8 @@ mod preset_confine_tests;
 
 mod audio;
 mod policy;
+mod studio;
+mod studio_files;
 
 use audio::{audio_snapshot, play_active, start_audio};
 use policy::{Files, refused, save_source};
@@ -79,7 +81,8 @@ you work on the projects open in its window, they see every change as you make i
 in the undo history of its tab (edit.undo reverts the last step, theirs or yours). Look with project_inspect, discover \
 command ids and parameters with command_list, and change projects with command_run or command_batch; project.list, \
 project.switch and the `project` argument act on the window's tabs. Tool calls wait until the person allows the \
-connection. You cannot open projects from disk or close tabs, and you cannot change the app's settings. You may write \
+connection. Standard project commands cannot open projects from disk or close tabs. Studio editors may list guarded \
+studio.open and studio.close commands. You cannot change the app's settings. You may write \
 inside folders allowed by the person in Settings > Agents and updates (by default the project's folder), and read the project's folder and the \
 browser's library folders. Transport commands play on the window's audio output.";
 
@@ -396,10 +399,18 @@ impl SuhinaMcp {
     )]
     async fn command_list(&self, Parameters(p): Parameters<ListParams>) -> Result<CallToolResult, McpError> {
         let filter = p.filter.unwrap_or_default();
-        let all = match all_commands() {
+        let mut all = match all_commands() {
             Value::Array(all) => all,
             _ => Vec::new(),
         };
+        if let Host::App(app) = &self.host {
+            let studio = studio::commands();
+            if studio.iter().any(|c| c["id"].as_str().is_some_and(|id| id.contains(filter.as_str())))
+                && app.run_studio(|_| Ok(())).await.is_ok()
+            {
+                all.extend(studio);
+            }
+        }
         let list: Vec<Value> = all
             .into_iter()
             .filter(|c| c["id"].as_str().is_some_and(|id| id.contains(filter.as_str())))
@@ -425,6 +436,10 @@ impl SuhinaMcp {
     /// Shared direct/batch dispatch. An attached export prepares across frames, then renders
     /// without holding the window's projects or any session lock.
     async fn run_command(&self, p: RunParams) -> Result<Value, String> {
+        if p.id.starts_with("studio.") {
+            let Host::App(app) = &self.host else { return Err("Studio commands require an attached editor".into()) };
+            return app.run_studio(move |host| studio::dispatch(host, p)).await;
+        }
         let attached = self.is_attached();
         if let Some(why) = refused(&p.id, p.params.as_ref(), attached) {
             return Err(why);
@@ -467,6 +482,9 @@ impl SuhinaMcp {
             return Ok(fail(format!("a batch may have at most {MAX_BATCH_STEPS} steps, got {}", p.steps.len())));
         }
         let stop_on_error = p.stop_on_error.unwrap_or(true);
+        if p.steps.iter().any(|step| step.id.starts_with("studio.")) {
+            return Ok(fail("Use command_run for each Studio action and inspect studio.state before the next action"));
+        }
         if self.is_attached() && p.steps.iter().any(|step| step.id == "project.export") {
             let mut results = Vec::new();
             let mut failed = false;

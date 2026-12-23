@@ -1,0 +1,208 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Desktop-only Studio actions. Never accept paths in place of reviewed media IDs.
+use super::*;
+use crate::attach::StudioHost;
+
+pub(super) fn commands() -> Vec<Value> {
+    let file = json!({"type":"string","pattern":"^[0-9a-f]{16}$","description":"Opaque file ID from studio.state"});
+    let view = json!({"type":"string","enum":["arrangement","generation","agents","mastering"]});
+    let mut list = vec![];
+    for (id, label, effect, properties, required) in [
+        (
+            "studio.state",
+            "Read Studio workspace, current take and review status. Use returned file IDs, never paths.",
+            "read",
+            json!({}),
+            json!([]),
+        ),
+        ("studio.workspace", "Show a Studio workspace.", "change", json!({"view":view}), json!(["view"])),
+        (
+            "studio.refresh",
+            "Refresh the local take library. Read studio.state for results.",
+            "change",
+            json!({}),
+            json!([]),
+        ),
+        (
+            "studio.take",
+            "Review one local take by takes[].take ID or exact display name.",
+            "change",
+            json!({"take":{"type":"string"}}),
+            json!(["take"]),
+        ),
+        (
+            "studio.select",
+            "Select files by ID or set all to true or false.",
+            "change",
+            json!({"files":{"type":"array","items":file,"uniqueItems":true,"maxItems":16},"all":{"type":"boolean"}}),
+            json!([]),
+        ),
+        (
+            "studio.cue",
+            "Audition a reviewed file without moving the arrangement playhead.",
+            "transport",
+            json!({"file":file,"seconds":{"type":"number","minimum":0}}),
+            json!(["file"]),
+        ),
+        ("studio.stop", "Stop Studio cue playback.", "transport", json!({}), json!([])),
+        (
+            "studio.import",
+            "Start one checked import at bar 1 with warp off. Read studio.state to confirm completion.",
+            "edit",
+            json!({"review":{"type":"string","description":"Current review token from studio.state"}}),
+            json!(["review"]),
+        ),
+        ("studio.waveform", "Read the waveform of a reviewed file.", "read", json!({"file":file}), json!(["file"])),
+    ] {
+        let mut params =
+            json!({"type":"object","additionalProperties":false,"properties":properties,"required":required});
+        if id == "studio.select" {
+            params["oneOf"] = json!([{"required":["files"]},{"required":["all"]}]);
+        }
+        let label = if id == "studio.state" {
+            label.to_owned()
+        } else {
+            format!("{label} Supply the active project ID to command_run.")
+        };
+        list.push(json!({"id":id,"label":label,"target":"project","effect":effect,"params":params}));
+    }
+    list.extend(studio_files::commands());
+    list
+}
+
+fn valid(id: &str, p: &Value) -> bool {
+    let Some(fields) = p.as_object() else { return false };
+    let token = |v: &Value, len: usize| {
+        v.as_str()
+            .is_some_and(|s| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    };
+    let single = fields.len() == 1;
+    match id {
+        "studio.state" | "studio.refresh" | "studio.stop" => fields.is_empty(),
+        "studio.workspace" => {
+            single && matches!(p["view"].as_str(), Some("arrangement" | "generation" | "agents" | "mastering"))
+        }
+        "studio.take" => {
+            single
+                && p["take"].as_str().is_some_and(|s| {
+                    !s.trim().is_empty() && s.len() <= 4096 && !s.contains(['/', '\\']) && !s.contains(char::is_control)
+                })
+        }
+        "studio.select" => {
+            single
+                && (p["all"].is_boolean()
+                    || p["files"].as_array().is_some_and(|rows| {
+                        let mut seen = std::collections::HashSet::new();
+                        rows.len() <= 16 && rows.iter().all(|row| token(row, 16) && seen.insert(row.as_str()))
+                    }))
+        }
+        "studio.cue" => {
+            token(&p["file"], 16)
+                && (single || (fields.len() == 2 && p["seconds"].as_f64().is_some_and(|v| v.is_finite() && v >= 0.)))
+        }
+        "studio.waveform" => single && token(&p["file"], 16),
+        "studio.import" => single && token(&p["review"], 32),
+        _ => false,
+    }
+}
+
+pub(super) fn dispatch(host: &mut dyn StudioHost, p: RunParams) -> Result<Value, String> {
+    let mut params = p.params.unwrap_or_else(|| json!({}));
+    let files = matches!(p.id.as_str(), "studio.open" | "studio.close");
+    let nested = if files { params.as_object_mut().and_then(|m| m.remove("expected_target")) } else { None };
+    if p.expected_target.is_some() && nested.is_some() {
+        return Err("Supply expected_target only once".into());
+    }
+    let expected = p.expected_target.or(nested);
+    let projects = host.projects_mut();
+    let target = p.project.map(ProjectId);
+    let empty_open = p.id == "studio.open" && projects.is_empty() && target.is_none();
+    if target.is_some() && target != projects.active() {
+        return Err("Active project changed. Read project.list again.".into());
+    }
+    if !empty_open && p.id != "studio.state" && target.is_none() {
+        return Err("Supply the active project ID from project.list".into());
+    }
+    if let Some(expected) = expected {
+        check_target(projects, target, &expected)?;
+    } else if files && !empty_open {
+        return Err("Supply expected_target from a fresh project.info reading".into());
+    }
+    if files {
+        return studio_files::run(projects, target, &p.id, &params);
+    }
+    if !valid(&p.id, &params) {
+        return Err("Unknown Studio command or invalid parameters. Read command_list with filter studio.".into());
+    }
+    host.studio_command(p.project, &p.id, &params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reviewed_media_accepts_only_the_documented_fields() {
+        let file = "0123456789abcdef";
+        assert!(valid("studio.select", &json!({"files":[file,"abcdef0123456789"]})));
+        assert!(valid("studio.take", &json!({"take":"Bells · alternate take"})));
+        assert!(valid("studio.cue", &json!({"file":file,"seconds":1.5})));
+        assert!(!valid("studio.select", &json!({"files":[file,file]})));
+        assert!(!valid("studio.select", &json!({"all":true,"files":[]})));
+        assert!(!valid("studio.cue", &json!({"file":"../file.wav"})));
+        assert!(!valid("studio.import", &json!({"review":"a","path":"elsewhere"})));
+        assert!(!valid("studio.workspace", &json!({"view":"settings"})));
+        assert!(!valid("studio.settings", &json!({})));
+    }
+
+    #[test]
+    fn only_the_active_matching_tab_can_run_an_action() {
+        struct Editor(Projects, usize);
+        impl StudioHost for Editor {
+            fn projects_mut(&mut self) -> &mut Projects {
+                &mut self.0
+            }
+            fn studio_enabled(&self) -> bool {
+                true
+            }
+            fn studio_command(&mut self, project: Option<u32>, _: &str, _: &Value) -> Result<Value, String> {
+                self.1 += 1;
+                Ok(json!(project))
+            }
+        }
+        let mut editor = Editor(Projects::new(), 0);
+        let project = editor.0.add(Session::new(suhina_session::blank_project()), None).unwrap();
+        let info = editor.0.execute("project.info", &json!({})).unwrap();
+        let target = json!({"project":project.0,"identity":info["project_id"],"source":info["source"],"editor":info["editor_instance"]});
+        let action = |project, expected_target| RunParams {
+            project,
+            expected_target,
+            id: "studio.workspace".into(),
+            params: Some(json!({"view":"generation"})),
+        };
+        assert!(dispatch(&mut editor, action(None, None)).is_err());
+        assert!(dispatch(&mut editor, action(Some(project.0), Some(json!({})))).is_err());
+        assert_eq!(dispatch(&mut editor, action(Some(project.0), Some(target.clone()))).unwrap(), project.0);
+        let close = |expected| RunParams {
+            project: Some(project.0),
+            expected_target: None,
+            id: "studio.close".into(),
+            params: Some(json!({"source":"not-a-project","expected_target":expected})),
+        };
+        assert!(dispatch(&mut editor, close(json!({}))).unwrap_err().contains("Stale editor"));
+        assert!(dispatch(&mut editor, close(target)).unwrap_err().contains("Leave at least one tab"));
+        editor.0.add(Session::new(suhina_session::blank_project()), None).unwrap();
+        assert!(dispatch(&mut editor, action(Some(project.0), None)).is_err());
+        assert_eq!(editor.1, 1);
+    }
+
+    #[tokio::test]
+    async fn standalone_servers_neither_list_nor_dispatch_studio_actions() {
+        let server = SuhinaMcp::new(Workspace::default());
+        let listed = server.command_list(Parameters(ListParams { filter: Some("studio.".into()) })).await.unwrap();
+        assert_eq!(serde_json::to_value(listed).unwrap()["content"][0]["text"], "[]");
+        let state = RunParams { project: None, expected_target: None, id: "studio.state".into(), params: None };
+        assert!(server.run_command(state).await.is_err());
+    }
+}

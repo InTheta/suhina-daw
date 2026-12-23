@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
@@ -25,8 +25,26 @@ use tokio::sync::{Notify, watch};
 use crate::endpoint::{self, Endpoint, Listener, Stream};
 use crate::server::SuhinaMcp;
 
+/// The frame owner supplies desktop actions without linking the UI into the MCP crate.
+/// A projects-only host never advertises or executes Studio commands.
+pub trait StudioHost {
+    fn projects_mut(&mut self) -> &mut Projects;
+    fn studio_enabled(&self) -> bool {
+        false
+    }
+    fn studio_command(&mut self, _project: Option<u32>, _id: &str, _params: &Value) -> Result<Value, String> {
+        Err("Studio is not enabled in this editor".into())
+    }
+}
+
+impl StudioHost for Projects {
+    fn projects_mut(&mut self) -> &mut Projects {
+        self
+    }
+}
+
 /// Work an agent's tool call advances once per frame; true finishes the job.
-pub type Job = Box<dyn FnMut(&mut Projects) -> bool + Send>;
+pub type Job = Box<dyn FnMut(&mut dyn StudioHost) -> bool + Send>;
 
 /// Asks the window to draw a frame soon (`egui::Context::request_repaint`).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -85,6 +103,9 @@ impl Shared {
 /// its connection.
 #[derive(Clone)]
 pub struct AppHost {
+    /// Set after the handshake only for regular attached clients. Embedded provider tasks
+    /// have a narrower one-use grant and must not gain access to the desktop's media library.
+    desktop: Arc<AtomicBool>,
     jobs: mpsc::Sender<Job>,
     wake: Wake,
     consent: watch::Receiver<Consent>,
@@ -113,6 +134,28 @@ impl AppHost {
         &self,
         mut f: impl FnMut(&mut Projects, bool) -> Option<Result<T, String>> + Send + 'static,
     ) -> Result<T, String> {
+        self.poll_host(move |host, cancelled| f(host.projects_mut(), cancelled)).await
+    }
+
+    pub(crate) async fn run_studio<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut dyn StudioHost) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let mut f = Some(f);
+        let desktop = self.desktop.clone();
+        self.poll_host(move |host, cancelled| {
+            if cancelled || !desktop.load(Ordering::Acquire) || !host.studio_enabled() {
+                return Some(Err("Studio requires an approved desktop connection to a Studio editor".into()));
+            }
+            f.take().map(|f| f(host))
+        })
+        .await
+    }
+
+    async fn poll_host<T: Send + 'static>(
+        &self,
+        mut f: impl FnMut(&mut dyn StudioHost, bool) -> Option<Result<T, String>> + Send + 'static,
+    ) -> Result<T, String> {
         let mut consent = self.consent.clone();
         loop {
             let now = *consent.borrow_and_update();
@@ -128,9 +171,9 @@ impl AppHost {
         }
         let (send, receive) = tokio::sync::oneshot::channel();
         let mut send = Some(send);
-        let job: Job = Box::new(move |projects| {
-            let cancelled = send.as_ref().is_none_or(|s| s.is_closed());
-            if let Some(result) = f(projects, cancelled) {
+        let job: Job = Box::new(move |host| {
+            let cancelled = send.as_ref().is_none_or(|s| s.is_closed()) || *consent.borrow() != Consent::Allowed;
+            if let Some(result) = f(host, cancelled) {
                 if let Some(send) = send.take() {
                     let _ = send.send(result);
                 }
@@ -142,6 +185,42 @@ impl AppHost {
         self.jobs.send(job).map_err(|_| "Suhina has closed".to_string())?;
         (self.wake)();
         receive.await.map_err(|_| "Suhina has closed".to_string())?
+    }
+}
+
+#[cfg(test)]
+mod studio_tests {
+    use super::*;
+
+    #[test]
+    fn studio_queue_rechecks_revocation_and_excludes_task_grants_and_plain_projects() {
+        struct Editor(Projects);
+        impl StudioHost for Editor {
+            fn projects_mut(&mut self) -> &mut Projects {
+                &mut self.0
+            }
+            fn studio_enabled(&self) -> bool {
+                true
+            }
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (desktop, enabled, revoke) in
+            [(true, true, false), (false, true, false), (true, false, false), (true, true, true)]
+        {
+            let (send, rx) = mpsc::channel();
+            let (answer, consent) = watch::channel(Consent::Allowed);
+            let host =
+                AppHost { desktop: Arc::new(AtomicBool::new(desktop)), jobs: send, wake: Arc::new(|| {}), consent };
+            let work = runtime.spawn(async move { host.run_studio(|_| Ok(42)).await });
+            let mut job = rx.recv().unwrap();
+            if revoke {
+                answer.send(Consent::Denied).unwrap();
+            }
+            let mut editor = Editor(Projects::new());
+            let target: &mut dyn StudioHost = if enabled { &mut editor } else { &mut editor.0 };
+            assert!(job(target));
+            assert_eq!(runtime.block_on(work).unwrap().ok(), (desktop && enabled && !revoke).then_some(42));
+        }
     }
 }
 
@@ -201,7 +280,12 @@ pub async fn attach_stdio(folder: &std::path::Path) -> Result<(), String> {
 
 fn offline_inventory() -> Box<dyn Stream> {
     let (client, server) = tokio::io::duplex(65536);
-    let host = AppHost { jobs: mpsc::channel().0, wake: Arc::new(|| {}), consent: watch::channel(Consent::Denied).1 };
+    let host = AppHost {
+        desktop: Default::default(),
+        jobs: mpsc::channel().0,
+        wake: Arc::new(|| {}),
+        consent: watch::channel(Consent::Denied).1,
+    };
     tokio::spawn(async move {
         if let Ok(running) = SuhinaMcp::attached(host).serve(tokio::io::split(server)).await {
             let _ = running.waiting().await;
@@ -538,6 +622,7 @@ impl AppEndpoints {
             let _ = self.enabled.send(on);
             if !on {
                 for connection in self.shared.connections().values() {
+                    let _ = connection.consent.send(Consent::Denied);
                     connection.end.notify_one();
                 }
             }
@@ -546,12 +631,17 @@ impl AppEndpoints {
 
     /// Runs the jobs agents have sent, in order, on the window's projects. Returns how many ran.
     pub fn run_jobs(&self, projects: &mut Projects) -> usize {
+        self.run_jobs_with_studio(projects)
+    }
+
+    /// Run both ordinary project commands and approved desktop actions in queue order.
+    pub fn run_jobs_with_studio(&self, host: &mut impl StudioHost) -> usize {
         let mut pending = self.pending.borrow_mut();
         let mut ran = pending.len();
-        pending.retain_mut(|job| !job(projects));
+        pending.retain_mut(|job| !job(host));
         while ran < JOBS_PER_FRAME {
             let Ok(mut job) = self.jobs.try_recv() else { break };
-            if !job(projects) {
+            if !job(host) {
                 pending.push(job);
             }
             ran += 1;
@@ -598,6 +688,7 @@ impl AppEndpoints {
     /// Ends a connection.
     pub fn disconnect(&self, connection: u64) {
         if let Some(c) = self.shared.connections().get(&connection) {
+            let _ = c.consent.send(Consent::Denied);
             c.end.notify_one();
         }
     }
@@ -638,7 +729,12 @@ impl AppEndpoints {
     #[doc(hidden)]
     pub fn local_host(&self) -> AppHost {
         let (_, consent) = watch::channel(Consent::Allowed);
-        AppHost { jobs: self.job_sender.clone(), wake: Arc::clone(&self.shared.wake), consent }
+        AppHost {
+            desktop: Arc::new(AtomicBool::new(true)),
+            jobs: self.job_sender.clone(),
+            wake: Arc::clone(&self.shared.wake),
+            consent,
+        }
     }
 
     /// The runtime the endpoints run on (tests drive a client on it).
@@ -762,7 +858,8 @@ async fn serve_agent(id: u64, stream: Box<dyn Stream>, jobs: mpsc::Sender<Job>, 
     let peer = stream.as_ref().agent_peer();
     let (consent_tx, consent) = watch::channel(Consent::Waiting);
     let end = Arc::new(Notify::new());
-    let host = AppHost { jobs, wake: Arc::clone(&shared.wake), consent };
+    let desktop = Arc::new(AtomicBool::new(false));
+    let host = AppHost { desktop: desktop.clone(), jobs, wake: Arc::clone(&shared.wake), consent };
     let server = SuhinaMcp::attached(host);
     let running = tokio::select! {
         running = server.serve(tokio::io::split(stream)) => match running {
@@ -780,6 +877,7 @@ async fn serve_agent(id: u64, stream: Box<dyn Stream>, jobs: mpsc::Sender<Job>, 
             String::new()
         }
     });
+    desktop.store(studio_key.is_none(), Ordering::Release);
     let (client, verified_codex) = agent_identity(if studio_key.is_some() { "Studio task" } else { &claimed }, peer);
     shared.connections().insert(
         id,
@@ -791,6 +889,8 @@ async fn serve_agent(id: u64, stream: Box<dyn Stream>, jobs: mpsc::Sender<Job>, 
         // Dropping the running service ends the connection.
         () = end.notified() => {}
     }
-    shared.connections().remove(&id);
+    if let Some(connection) = shared.connections().remove(&id) {
+        let _ = connection.consent.send(Consent::Denied);
+    }
     shared.tell(AppEvent::Gone { connection: id });
 }
