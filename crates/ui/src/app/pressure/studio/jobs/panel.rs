@@ -241,6 +241,22 @@ impl Studio {
             }
             "unknown" => {
                 ui.colored_label(warning_ink(), "Check provider usage and status before starting another job.");
+                if action(ui, "Leave in history", wait) {
+                    self.jobs.history.retain(|entry| entry["id"] != id);
+                    let mut receipt = job.clone();
+                    if let Some(record) = receipt.as_object_mut() {
+                        for field in ["prompt", "review", "path"] {
+                            record.remove(field);
+                        }
+                    }
+                    self.jobs.history.insert(0, receipt);
+                    self.jobs.history.truncate(100);
+                    self.jobs.current = None;
+                    self.prompt.clear();
+                    self.confirmed = false;
+                    self.status = "Outcome unknown. Check the provider before making another request.".into();
+                    return;
+                }
             }
             "running" if paid => {
                 ui.small("Cancelling cannot reverse provider charges.");
@@ -300,6 +316,15 @@ mod tests {
         h.get_by_label("Check status");
         assert!(h.query_by_label("Review draft").is_none());
         assert!(h.query_by_label("Submit paid request").is_none());
+        h.state_mut().jobs.history.push(json!({"id":"test","state":"running"}));
+        h.get_by_label("Leave in history").click();
+        h.run();
+        assert!(h.state().jobs.current.is_none());
+        assert!(h.state().prompt.is_empty());
+        assert!(!h.state().confirmed);
+        assert_eq!(h.state().jobs.history.len(), 1);
+        assert_eq!(h.state().jobs.history[0]["state"], "unknown");
+        assert!(!h.state().jobs.busy());
     }
 
     #[test]
