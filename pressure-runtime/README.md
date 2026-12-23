@@ -41,3 +41,17 @@ For a packaged Windows build also run the following integration tests.
 
 Use only stock devices in projects intended for unmodified upstream builds. Keep a separate copy for fork-only devices, A/B state and external plugins.
 A passing compatibility fixture does not imply forward compatibility for every device or project.
+
+## Updating Windows builds with attached clients
+
+Keep the same installation folder. After saving and closing the editor, run
+`./pressure-runtime/update-windows.ps1 -Package <installed-folder> -Staging <new-package>`.
+For a CLI-only change add `-CliOnly` and point Staging to the CLI build directory.
+Do not kill attached CLI or sources processes. They own Codex's stdio pipes. An existing
+process continues using its loaded code until its client reloads it. New connections use the new binaries.
+The update reports the directory containing the replaced binaries.
+
+The attached CLI can advertise its tools before the editor opens. On a disconnect, call
+`command_run` with `project.list`, then check `project.info` and the intended path again.
+Never resubmit an interrupted edit without checking its effects. A terminated stdio
+process requires a client-side MCP reload. Restarting the editor cannot restore a closed pipe.

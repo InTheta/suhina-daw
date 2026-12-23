@@ -374,3 +374,69 @@ fn studio_agent_controls_only_the_target_over_mcp() {
     drop(input);
     assert!(child.wait().unwrap().success());
 }
+
+/// No editor at handshake, followed by two desktop lifetimes and an in-place CLI swap.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires PRESSURE_TEST_PACKAGE"]
+fn cold_attach_survives_a_package_swap_and_restart() {
+    use std::io::{BufRead, Write};
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("studio-lifetime-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let exe = dir.join("suhina-cli.exe");
+    let package = PathBuf::from(std::env::var_os("PRESSURE_TEST_PACKAGE").unwrap());
+    std::fs::copy(package.join("suhina-cli.exe"), &exe).unwrap();
+    let mut child =
+        Command::new(&exe).args(["mcp", "--attach"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let out = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if tx.send(serde_json::from_str::<Value>(&line).unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut send = |v: Value| writeln!(input, "{v}").unwrap();
+    let read = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    send(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"probe","version":"1"},"protocolVersion":"2025-06-18","capabilities":{}}}),
+    );
+    assert!(read()["result"]["serverInfo"].is_object());
+    send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    assert!(read()["result"]["tools"].is_array());
+    for round in 0..2 {
+        let endpoints = start(&dir);
+        endpoints.set_enabled(true);
+        let mut projects = Projects::new();
+        let title = format!("Lifetime {round}");
+        projects.add(suhina_session::Session::new(suhina_session::blank_project()), Some(title.clone())).unwrap();
+        send(
+            json!({"jsonrpc":"2.0","id":3+round,"method":"tools/call","params":{"name":"command_run","arguments":{"id":"project.list","params":{}}}}),
+        );
+        let reply = frames(|| {
+            for event in endpoints.take_events() {
+                if let AppEvent::Ask { connection, .. } = event {
+                    endpoints.answer(connection, true);
+                }
+            }
+            endpoints.run_jobs(&mut projects);
+            rx.try_recv().ok()
+        });
+        assert!(text(&reply).contains(&title), "{reply}");
+        if round == 0 {
+            std::fs::rename(&exe, dir.join("previous.exe")).unwrap();
+            std::fs::copy(package.join("suhina-cli.exe"), &exe).unwrap();
+        }
+        drop(endpoints);
+        std::thread::sleep(Duration::from_millis(250));
+        send(json!({"jsonrpc":"2.0","method":"ping","id":10+round}));
+        assert_eq!(read()["id"], 10 + round);
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
