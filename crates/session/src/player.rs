@@ -234,6 +234,13 @@ impl Player {
         }
     }
 
+    /// Restart the device callback timing window without reopening the stream.
+    pub fn reset_callback_stats(&self) {
+        if let Some(output) = &self.output {
+            output.reset_callback_stats();
+        }
+    }
+
     /// What the output runs with now, when it says, with the engine's render threads and the
     /// blocks they missed (ADR 0038).
     pub fn output_info(&self) -> Option<OutputInfo> {
