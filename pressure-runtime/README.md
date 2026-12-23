@@ -15,8 +15,13 @@ The Studio launcher sets PRESSURE_REAL_APPDATA to the user's normal profile befo
 * The sources subcommand serves read-only Suno queries, unlocked downloads, local inventory and local draft creation over MCP stdio.
 * The key subcommand stores the OpenRouter key under StudioLab/openrouter in Windows Credential Manager.
 * The session subcommand serves a single task. A frozen review has only current_mix.
-  Live tasks expose studio_context and studio_command, require the desktop's existing connection decision
-  and check active tab, project identity and source before each command. Provider output is advisory.
+  Live tasks expose studio_context and studio_command. The editor must have agent access enabled.
+  On Windows, Allow this task and Run issue a random single-use key for the selected project.
+  The editor accepts it for up to 220 seconds while the task is pending, only through the sibling
+  CLI launched by the sibling worker. The key goes through worker stdin and its temporary scope,
+  never provider arguments or project data. On restart the grant is gone. Submit a new task after reopening.
+  Ordinary external MCP clients retain their own approval flow. Other platforms use normal approval.
+  The worker checks active tab, project identity and source before each command. Provider output is advisory.
   Only actions ending in OK are acknowledged. Earlier edits survive an interruption and can be undone from Arrangement.
   Never retry an uncertain write or a paid request automatically.
 

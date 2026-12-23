@@ -6974,6 +6974,7 @@ dependencies = [
  "base64",
  "egui",
  "egui_kittest",
+ "getrandom 0.4.3",
  "hound",
  "image",
  "memory-stats",

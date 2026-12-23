@@ -105,7 +105,11 @@ impl Session {
             let mut c = command(&env::current_exe()?.with_file_name("suhina-cli.exe"));
             c.args(["mcp", "--attach"]);
             let mut peer = Peer::new(c)?;
-            peer.init()?;
+            if let Some(key) = self.scope["task_key"].as_str().filter(|_| cfg!(windows)) {
+                peer.init_as(&format!("studio-task:{key}"))?;
+            } else {
+                peer.init()?;
+            }
             self.peer = Some(peer);
         }
         let peer = self.peer.as_mut().ok_or("Missing peer")?;
@@ -295,18 +299,19 @@ pub fn ask(v: &V, live: bool) -> R<V> {
     let dir = tempfile::tempdir()?;
     let base = dir.path();
     let capture = Uuid::new_v4().to_string();
-    let scope = json!({"live":live,"project":v["project"],"identity":v["identity"],"source":v["source"],"main":v["main"],"capture":{"capture_id":capture,"tracks":v["tracks"],"sample_peak":v["sample_peak"]}});
+    let scope = json!({"live":live,"task_key":v["task_key"],"project":v["project"],"identity":v["identity"],"source":v["source"],"main":v["main"],"capture":{"capture_id":capture,"tracks":v["tracks"],"sample_peak":v["sample_peak"]}});
     fs::write(base.join("scope.json"), serde_json::to_vec(&scope)?)?;
     let result = provider(name, base, live, &request.chars().take(1500).collect::<String>());
     let read = base.join("read").exists();
     if live {
         let audit = fs::read_to_string(base.join("actions")).unwrap_or_default();
-        let message = if read && result.is_ok() {
+        let result_ok = result.is_ok();
+        let message = if read && result_ok {
             result.unwrap_or_default()
         } else {
             "MCP task incomplete. Check connection approval and inspect any logged edits before retrying.".into()
         };
-        return Ok(json!({"ok":read,"message":message.chars().take(1600).collect::<String>(),"actions":audit}));
+        return Ok(json!({"ok":read && result_ok,"message":message.chars().take(1600).collect::<String>(),"actions":audit}));
     }
     if !read {
         return Err("No capture".into());

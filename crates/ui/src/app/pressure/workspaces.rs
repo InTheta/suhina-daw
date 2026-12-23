@@ -20,6 +20,7 @@ enum View {
 pub(super) struct Workspace {
     view: View,
     goal: String,
+    grant: Option<(String, std::time::Instant)>,
     consent: bool,
     task: Option<Receiver<Result<Value, String>>>,
     target: Option<u32>,
@@ -48,6 +49,7 @@ impl Workspace {
             }
             _ => self.report = "Connection interrupted. Check the project before retrying.".into(),
         }
+        self.grant = None;
         self.task = None;
     }
     fn control(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>, name: &str, ready: bool) {
@@ -80,7 +82,13 @@ impl Workspace {
             if let Ok(info) = s.execute("project.info", &json!({})) {
                 let main =
                     s.project().main_channel().map(|m| m.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>());
-                let payload = json!({"op":"control","consent":true,"provider":name,"request":self.goal,"project":id,"identity":info["project_id"],"source":info["source"],"main":main});
+                let mut bytes = [0; 16];
+                if getrandom::fill(&mut bytes).is_err() {
+                    self.report = "Could not create a private task key.".into();
+                    return;
+                };
+                let key = format!("{:032x}", u128::from_le_bytes(bytes));
+                let payload = json!({"op":"control","task_key":key,"consent":true,"provider":name,"request":self.goal,"project":id,"identity":info["project_id"],"source":info["source"],"main":main});
                 let (tx, rx) = channel();
                 if std::thread::Builder::new()
                     .name("studio-controller".into())
@@ -89,9 +97,10 @@ impl Workspace {
                     })
                     .is_ok()
                 {
+                    self.grant = Some((key, std::time::Instant::now()));
                     self.target = id;
                     self.task = Some(rx);
-                    self.report = "Connecting to this editor. Check for an MCP approval dialog.".into();
+                    self.report = "Connecting to this project with one-task MCP access.".into();
                     ui.ctx().request_repaint();
                 } else {
                     self.report = "Could not launch agent.".into();
@@ -196,6 +205,14 @@ fn strip(ui: &mut Ui, s: &mut Session, workspace: &mut Workspace) -> bool {
     changed
 }
 impl Engineer {
+    pub(in crate::app) fn consume_task(&mut self, key: &str, active: Option<u32>) -> bool {
+        let w = &mut self.workspace;
+        w.task.is_some()
+            && w.target.is_some()
+            && w.target == active
+            && w.grant.take_if(|(expected, issued)| expected == key && issued.elapsed().as_secs() < 220).is_some()
+    }
+
     pub(in crate::app) fn full(&self) -> bool {
         self.workspace.full()
     }
@@ -327,5 +344,27 @@ impl Engineer {
             });
         });
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn studio_task_requires_active_project_and_fresh_single_use_grant() {
+        let mut engineer = Engineer::default();
+        let (_tx, rx) = channel();
+        engineer.workspace.task = Some(rx);
+        engineer.workspace.target = Some(7);
+        engineer.workspace.grant = Some(("secret".into(), std::time::Instant::now()));
+        assert!(!engineer.consume_task("wrong", Some(7)));
+        assert!(!engineer.consume_task("secret", Some(9)));
+        assert!(engineer.consume_task("secret", Some(7)));
+        assert!(!engineer.consume_task("secret", Some(7)));
+        engineer.workspace.grant = Some(("old".into(), std::time::Instant::now() - Duration::from_secs(221)));
+        assert!(!engineer.consume_task("old", Some(7)));
+        engineer.workspace.task = None;
+        assert!(!engineer.consume_task("old", Some(7)));
     }
 }

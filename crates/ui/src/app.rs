@@ -1192,6 +1192,11 @@ impl App {
         }
     }
 
+    /// Only for the per-task connection launched by the live control button.
+    pub fn consume_studio_task(&mut self, key: &str) -> bool {
+        self.settings.agents && self.engineer.consume_task(key, self.projects.active().map(|p| p.0))
+    }
+
     /// Only the native endpoint can attest to this connection's identity.
     pub fn ask_verified_codex(&mut self, connection: u64) {
         if self.settings.trust_local_codex || self.codex_session {

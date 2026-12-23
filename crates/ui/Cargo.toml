@@ -9,6 +9,7 @@ rust-version.workspace = true
 autotests = false
 
 [dependencies]
+getrandom = "0.4"  # MIT OR Apache-2.0
 # The other Suhina processes running, for the trace (#1163).
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }  # MIT
 suhina-engine.workspace = true

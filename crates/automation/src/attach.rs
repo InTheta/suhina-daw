@@ -57,6 +57,7 @@ enum Consent {
 /// One connection, as the window sees it.
 struct Connection {
     verified_codex: bool,
+    studio_key: Option<String>,
     client: String,
     consent: watch::Sender<Consent>,
     end: Arc<Notify>,
@@ -522,6 +523,11 @@ impl AppEndpoints {
         (!asked.is_empty()).then(|| asked.into_iter().flatten().collect())
     }
 
+    /// A Studio task must also match the editor's pending one-use grant.
+    pub fn take_studio_key(&self, id: u64) -> Option<String> {
+        self.shared.connections().get_mut(&id)?.studio_key.take()
+    }
+
     /// Self-reported MCP names are never grounds for remembered consent.
     pub fn verified_codex(&self, id: u64) -> bool {
         self.shared.connections().get(&id).is_some_and(|c| c.verified_codex)
@@ -715,10 +721,19 @@ async fn serve_agent(id: u64, stream: Box<dyn Stream>, jobs: mpsc::Sender<Job>, 
         () = end.notified() => return,
     };
     let claimed = running.peer().peer_info().map(|info| info.client_info.name.trim().to_string()).unwrap_or_default();
-    let (client, verified_codex) = agent_identity(&claimed, peer);
-    shared
-        .connections()
-        .insert(id, Connection { verified_codex, client: client.clone(), consent: consent_tx, end: Arc::clone(&end) });
+    // Never display task credentials or silently fall back to remembered client consent.
+    let studio_key = claimed.strip_prefix("studio-task:").map(|key| {
+        if peer.as_ref().is_some_and(|(name, _)| name == "Pressure Studio worker") {
+            key.to_owned()
+        } else {
+            String::new()
+        }
+    });
+    let (client, verified_codex) = agent_identity(if studio_key.is_some() { "Studio task" } else { &claimed }, peer);
+    shared.connections().insert(
+        id,
+        Connection { verified_codex, studio_key, client: client.clone(), consent: consent_tx, end: Arc::clone(&end) },
+    );
     shared.tell(AppEvent::Ask { connection: id, client });
     tokio::select! {
         _ = running.waiting() => {}

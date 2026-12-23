@@ -282,7 +282,7 @@ fn studio_agent_controls_only_the_target_over_mcp() {
     let scope = folder.join("scope.json");
     std::fs::write(
         &scope,
-        json!({"live":true,"project":id.0,"identity":info["project_id"],"source":info["source"]}).to_string(),
+        json!({"live":true,"task_key":"test-only","project":id.0,"identity":info["project_id"],"source":info["source"]}).to_string(),
     )
     .unwrap();
     let mut child = Command::new(folder.join("pressure-runtime.exe"))
@@ -319,6 +319,8 @@ fn studio_agent_controls_only_the_target_over_mcp() {
         })
     });
     assert_eq!(endpoints.run_jobs(&mut projects), 0);
+    assert_eq!(endpoints.take_studio_key(conn).as_deref(), Some("test-only"));
+    assert_eq!(endpoints.take_studio_key(conn), None);
     endpoints.answer(conn, true);
     let response = |projects: &mut Projects| {
         frames(|| {
