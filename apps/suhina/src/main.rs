@@ -446,6 +446,26 @@ fn parse_args(args: &[String]) -> Result<Option<Args>, String> {
     Ok(Some(parsed))
 }
 
+/// Adapter for MCP jobs on this window. The automation crate never owns the app.
+struct DesktopHost<'a>(&'a mut App);
+
+impl suhina_automation::attach::StudioHost for DesktopHost<'_> {
+    fn projects_mut(&mut self) -> &mut suhina_session::Projects {
+        self.0.projects_mut()
+    }
+    fn studio_enabled(&self) -> bool {
+        self.0.settings().agents && self.0.studio_enabled()
+    }
+    fn studio_command(
+        &mut self,
+        project: Option<u32>,
+        id: &str,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.0.studio_command(project, id, params)
+    }
+}
+
 struct Window {
     app: App,
     /// The build's endpoints: later starts' projects, and agents working on the open projects
@@ -740,7 +760,7 @@ impl Window {
                 suhina_automation::AppEvent::Gone { connection } => self.app.agent_gone(connection),
             }
         }
-        if agents.run_jobs(self.app.projects_mut()) > 0 {
+        if agents.run_jobs_with_studio(&mut DesktopHost(&mut self.app)) > 0 {
             self.app.note_outside_change();
         }
         self.app.set_agents(agents.connected());

@@ -9,6 +9,14 @@ use std::collections::HashMap;
 use super::*;
 use suhina_engine::model::DeviceId;
 
+mod take;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum DropGuard {
+    Device(DeviceGuard),
+    Take(take::Reviewed),
+}
+
 /// Whether `device` is a MIDI effect, from the model alone (no session or plug-in catalog needed).
 fn model_midi_effect(device: &suhina_engine::model::Device) -> bool {
     match &device.kind {
@@ -35,7 +43,7 @@ fn pad_instrument_slot(branch: &suhina_engine::model::Branch) -> usize {
 /// still where the plan found them; replacing the kit while its samples decode must not load
 /// them into the replacement.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct DropGuard {
+pub(super) struct DeviceGuard {
     track: TrackId,
     path: Vec<usize>,
     device: DeviceId,
@@ -43,7 +51,7 @@ pub(super) struct DropGuard {
     pad: Option<(usize, Option<DeviceId>)>,
 }
 
-impl DropGuard {
+impl DeviceGuard {
     fn pad(project: &suhina_engine::model::Project, track: TrackId, device: usize, pad: usize) -> Option<Self> {
         let channel = project.track(track)?.channel.and_then(|id| project.channels.iter().find(|c| c.id == id))?;
         let kit = suhina_engine::model::device_at(&channel.devices, &[device])?;
@@ -1381,9 +1389,14 @@ impl App {
                 }
                 pads.sort_unstable();
                 pads.dedup();
-                pads.into_iter().filter_map(|pad| DropGuard::pad(project, *track, *device, pad)).collect()
+                pads.into_iter()
+                    .filter_map(|pad| DeviceGuard::pad(project, *track, *device, pad))
+                    .map(DropGuard::Device)
+                    .collect()
             }
-            DropTarget::Sampler { track, device } => DropGuard::sampler(project, *track, device).into_iter().collect(),
+            DropTarget::Sampler { track, device } => {
+                DeviceGuard::sampler(project, *track, device).into_iter().map(DropGuard::Device).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -1429,6 +1442,14 @@ impl App {
             if let Some(file) = self.device_default_file(id) {
                 params["file"] = json!(file);
             }
+        }
+    }
+
+    /// A reviewed selection from one take, in review order. Ordinary song drops remain separate.
+    pub(super) fn import_pressure_take(&mut self, items: &[BrowserItem], stamps: Vec<(u64, std::time::SystemTime)>) {
+        match take::Reviewed::new(self, items, stamps) {
+            Ok(take) => take.start(self),
+            Err(message) => self.take_error(message),
         }
     }
 
@@ -1482,6 +1503,10 @@ impl App {
         guards: Vec<DropGuard>,
         quick_add: Option<QuickAddDrop>,
     ) {
+        if self.pending_drop.as_ref().is_some_and(|p| p.guards.iter().any(|g| matches!(g, DropGuard::Take(_)))) {
+            self.status = Status::Hint("Wait for the current stem import to finish.".into());
+            return;
+        }
         if samples.is_empty() {
             let _ = self.run_drop(commands);
             return;
@@ -1523,12 +1548,40 @@ impl App {
     /// Picks up the samples of a drop once they are decoded and runs its commands.
     pub(super) fn poll_drop(&mut self, ctx: &egui::Context) {
         let Some(pending) = &self.pending_drop else { return };
+        let take = match pending.guards.as_slice() {
+            [DropGuard::Take(take)] => Some(take),
+            _ => None,
+        };
+        if let Some(take) = take {
+            if !self.session().is_some_and(|session| take.matches(session)) || pending.project != self.projects.active()
+            {
+                self.pending_drop = None;
+                self.take_error("Destination changed. No stems were imported.");
+                return;
+            }
+            match pending.decoded.try_recv() {
+                Ok(decoded) => {
+                    let Some(pending) = self.pending_drop.take() else { return };
+                    if let [DropGuard::Take(take)] = pending.guards.as_slice() {
+                        take.commit(self, decoded);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(30))
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_drop = None;
+                    self.take_error("Decoder stopped. No stems were imported.");
+                }
+            }
+            return;
+        }
         if pending.project != self.projects.active() {
             self.pending_drop = None;
             self.status = Status::Hint("Sample drop cancelled after switching projects".into());
             return;
         }
-        if !pending.guards.iter().all(|guard| self.session().is_some_and(|s| guard.holds(s.project()))) {
+        if !pending.guards.iter().all(|guard| matches!(guard,DropGuard::Device(device) if self.session().is_some_and(|s|device.holds(s.project())))) {
             self.pending_drop = None;
             self.status = Status::Hint("The drop target changed; nothing was added".into());
             return;

@@ -576,6 +576,37 @@ fn files_go_down_the_slots_from_a_scene_and_add_scenes_when_needed() {
 }
 
 #[test]
+fn checked_take_is_atomic_for_missing_files_and_aligns_equal_names_at_mixed_rates() {
+    let dir = temp_dir("checked-take");
+    let a = wav(&dir, "bass.wav", 1.0, 0.1);
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let b = other.join("bass.wav");
+    let mut s = Session::new(blank_project());
+    let command = json!({"paths":[text(&a),text(&b)],"separate":true,"start":0,"warp":"off","requireAll":true});
+    let before = s.project().clone();
+    assert!(run(&mut s, "clip.addFiles", command.clone()).is_err());
+    assert_eq!(s.project(), &before);
+    assert!(!s.can_undo());
+    write_wav(&b, 44100, 1, WavFormat::Float32, &vec![0.2; 44100]);
+    let placed = run(&mut s, "clip.addFiles", command).unwrap();
+    assert_eq!(placed["tracks"].as_array().map(Vec::len), Some(2));
+    let after = s.project().clone();
+    let clips: Vec<_> = after.arrangement.lanes.iter().flat_map(|l| &l.clips).collect();
+    assert_eq!(clips.len(), 2);
+    for clip in clips {
+        assert_eq!(clip.start, 0.);
+        assert!((clip.length - after.transport.tempo_bpm / 60.).abs() < 1e-6);
+    }
+    run(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(s.project().tracks, before.tracks);
+    assert!(s.project().arrangement.lanes.iter().all(|l| l.clips.is_empty()));
+    run(&mut s, "edit.redo", json!({})).unwrap();
+    assert_eq!(s.project().arrangement, after.arrangement);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn separate_puts_each_file_on_a_track_of_its_own() {
     let dir = temp_dir("separate");
     let paths: Vec<String> =

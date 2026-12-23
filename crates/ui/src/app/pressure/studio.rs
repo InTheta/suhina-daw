@@ -9,7 +9,13 @@ use crate::kit::{
     theme, widgets,
     widgets::text_input,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
+
+mod takes;
+mod waves;
+use takes::{Take, TakeFile};
+
+type TakeImport = (Vec<BrowserItem>, Vec<(u64, SystemTime)>);
 
 /// Keep custom controls visible when keyboard focus moves inside nested lists.
 pub(super) fn show_focus(ui: &Ui, response: &egui::Response) {
@@ -107,13 +113,23 @@ pub(super) enum Page {
 pub(in crate::app) struct Studio {
     pub(super) page: Page,
     pub(in crate::app) add: Option<Vec<BrowserItem>>,
+    pub(in crate::app) take_import: Option<TakeImport>,
+    pub(in crate::app) cue: Option<Option<PathBuf>>,
+    pub(in crate::app) cueing: Option<PathBuf>,
+    pub(in crate::app) seek_from: f64,
+    pub(in crate::app) cue_seconds: f64,
+    waves: waves::Waves,
+    take_review: Option<(String, Value)>,
+    take_preview: bool,
+    destination: Option<(u32, u64)>,
+    destination_name: String,
     pub(in crate::app) insert: Option<(&'static str, Value)>,
     pub(in crate::app) refresh_plugins: bool,
     pub(in crate::app) notice: String,
     effects: Vec<(String, String)>,
     pub(super) filter: String,
-    takes: BTreeMap<String, Vec<(bool, BrowserItem)>>,
-    active: String,
+    takes: BTreeMap<Take, Vec<TakeFile>>,
+    active: Take,
     prompt: String,
     confirmed: bool,
     pending: Option<Receiver<Result<Value, String>>>,
@@ -121,42 +137,6 @@ pub(in crate::app) struct Studio {
     status: String,
 }
 impl Studio {
-    /// In-memory preview rows have no file keys and never trigger the initial library request.
-    pub(super) fn preview_stems(&mut self) {
-        self.loaded = true;
-        self.active = "Crossing the Meridian / Extended instrumental session / Alternate take 03".into();
-        let rows = [
-            "Kick",
-            "Snare",
-            "Percussion",
-            "Bass",
-            "Keys",
-            "Guitar",
-            "Lead vocal",
-            "Backing vocals",
-            "Strings",
-            "Brass",
-            "Synth textures",
-            "Room microphones",
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, part)| {
-            let name = format!("{:02} {part} - {}.wav", i + 1, self.active.replace(" / ", " - "));
-            (
-                true,
-                BrowserItem {
-                    key: String::new(),
-                    name,
-                    kind: crate::interaction::drop::ItemKind::Sample,
-                    plugin: false,
-                },
-            )
-        })
-        .collect();
-        self.takes = BTreeMap::from([(self.active.clone(), rows)]);
-    }
-
     pub(super) fn tabs(&mut self, ui: &mut Ui, locked: bool) {
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -171,6 +151,9 @@ impl Studio {
                         .on_disabled_hover_text("Return to the current mix to switch pages");
                     show_focus(ui, &tab);
                     if tab.clicked() {
+                        if page != Page::Stems {
+                            self.stop_cue();
+                        }
                         self.page = page;
                         self.confirmed = false;
                         self.notice.clear();
@@ -226,19 +209,7 @@ impl Studio {
             self.prompt = text.chars().take(4000).collect();
         }
         if let Some(rows) = v["files"].as_array() {
-            self.takes.clear();
-            for row in rows.iter().take(2048) {
-                if let (Some(take), Some(item)) = (row["take"].as_str(), row["path"].as_str().and_then(song_file)) {
-                    self.takes.entry(take.into()).or_default().push((false, item));
-                }
-            }
-            if let Some(take) = v["select"].as_str() {
-                self.active = take.into();
-                self.page = Page::Stems;
-            }
-            if !self.takes.contains_key(&self.active) {
-                self.active = self.takes.keys().next().cloned().unwrap_or_default();
-            }
+            self.load_takes(rows, v["select"].as_str());
             self.loaded = true;
         }
     }
@@ -303,72 +274,6 @@ impl Studio {
         }
         ui.label(&self.status);
     }
-    pub(super) fn stems(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Local takes");
-            if Action::Refresh.draw(ui, self.pending.is_none()).on_disabled_hover_text("Request in progress").clicked()
-                || (!self.loaded && self.pending.is_none())
-            {
-                self.loaded = true;
-                self.submit(ui, json!({"op":"studio_files"}));
-            }
-        });
-        ui.small(&self.status);
-        ui.small("Prepare songs in Suno or generate in Create. Pick one take below.");
-        egui::ScrollArea::vertical().id_salt("take-list").max_height(132.).show(ui, |ui| {
-            for (name, items) in &self.takes {
-                let count = items.len();
-                let unit = if count == 1 { "file" } else { "files" };
-                let take = choice(ui, &format!("{count} {unit}  /  {name}"), self.active == *name).on_hover_text(name);
-                show_focus(ui, &take);
-                if take.clicked() {
-                    self.active = name.clone();
-                }
-            }
-        });
-        ui.separator();
-        if let Some(rows) = self.takes.get_mut(&self.active) {
-            ui.add(egui::Label::new(egui::RichText::new(&self.active).strong()).truncate()).on_hover_text(&self.active);
-            ui.horizontal_wrapped(|ui| {
-                for (label, on) in [("All", true), ("None", false)] {
-                    if button(ui, label).clicked() {
-                        for (selected, _) in rows.iter_mut() {
-                            *selected = on;
-                        }
-                    }
-                }
-                let n = rows.iter().filter(|r| r.0).count();
-                ui.label(format!("{n} selected"));
-                let reason = if n == 0 { "Select at least one file" } else { "Select up to 64 files at once" };
-                if Action::Add.draw(ui, (1..=64).contains(&n)).on_disabled_hover_text(reason).clicked() {
-                    self.add = Some(rows.iter().filter(|r| r.0).map(|r| r.1.clone()).collect());
-                    for (selected, _) in rows.iter_mut() {
-                        *selected = false;
-                    }
-                }
-            });
-            ui.small("Bar 1 · One track per file · Warp off");
-            egui::ScrollArea::vertical().id_salt(("stem-files", &self.active)).show(ui, |ui| {
-                for (index, (selected, item)) in rows.iter_mut().enumerate() {
-                    ui.push_id(index, |ui| {
-                        let (id, rect) = ui.allocate_space(egui::vec2(ui.available_width(), HEIGHT));
-                        let (short, _) = middle_cut(
-                            ui.painter(),
-                            &item.name,
-                            &theme::ui_font(theme::TEXT_SMALL),
-                            rect.width() - 19.,
-                        );
-                        let row = widgets::check_box_named(ui, ui.painter(), rect, id, (&short, &item.name), *selected)
-                            .on_hover_text(&item.name);
-                        show_focus(ui, &row);
-                        if row.clicked() {
-                            *selected = !*selected;
-                        }
-                    });
-                }
-            });
-        }
-    }
     fn master(&mut self, ui: &mut Ui, s: &Session) {
         let Some(main) = s.project().main_channel() else {
             ui.label("No Main channel.");
@@ -423,72 +328,5 @@ impl Studio {
                 ui.label("No matches. Check plug-in settings or clear the search.");
             }
         });
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn preview_stems_fit_and_can_be_cleared_without_fetching_files() {
-        use egui_kittest::{
-            Harness,
-            kittest::{NodeT, Queryable},
-        };
-        let mut studio = Studio::default();
-        studio.preview_stems();
-        let mut h = Harness::builder()
-            .allow_missing_glyphs()
-            .with_size(egui::vec2(310., 680.))
-            .build_ui_state(|ui, studio: &mut Studio| studio.stems(ui), studio);
-        h.run();
-        assert!(h.state().pending.is_none());
-        let rows = &h.state().takes[&h.state().active];
-        assert_eq!(rows.len(), 12);
-        for (selected, item) in rows {
-            assert!(*selected);
-            assert!(h.get_by_label(&item.name).rect().right() <= 310.);
-        }
-        h.get_by_label("None").click();
-        h.run();
-        assert!(h.get_by_label("Add to arrangement").accesskit_node().is_disabled());
-        assert!(h.state().add.is_none());
-    }
-
-    #[test]
-    fn add_only_checked_files_from_the_active_take() {
-        use egui_kittest::{Harness, kittest::Queryable};
-        let mut studio = Studio::default();
-        let path = std::env::temp_dir().join("drums.wav");
-        let other = std::env::temp_dir().join("bass.wav");
-        let take = "Long title ".repeat(20);
-        studio.receive(&json!({"ok":true,"files":[
-            {"take":take,"path":path},{"take":take,"path":other},{"take":"B","path":other}
-        ],"select":take}));
-        let mut h = Harness::builder()
-            .allow_missing_glyphs()
-            .with_size(egui::vec2(246., 540.))
-            .build_ui_state(|ui, studio: &mut Studio| studio.stems(ui), studio);
-        h.run();
-        assert!(h.get_by_label("Add to arrangement").rect().right() <= 246.);
-        h.get_by_label("All").click();
-        h.run();
-        h.get_by_label("bass.wav").click();
-        h.run();
-        h.get_by_label("Add to arrangement").click();
-        h.run();
-        assert_eq!(h.state().add, Some(vec![super::super::drop::system_file(&path).unwrap()]));
-        assert!(h.state().takes[&take].iter().all(|row| !row.0));
-    }
-
-    #[test]
-    fn separate_takes_and_filter_effects() {
-        let mut st = Studio::default();
-        let path = std::env::temp_dir().join("drums.wav");
-        st.receive(&json!({"ok":true,"files":[{"take":"a","path":path},{"take":"b","path":path},{"take":"a","path":"bad.wav"}]}));
-        assert_eq!(st.takes.len(), 2);
-        assert_eq!(st.takes["a"].len(), 1);
-        assert!(!st.takes["b"][0].0);
-        st.plugins(Some(json!({"plugins":[{"enabled":false,"type":"effect","name":"x","spec":"a"},{"enabled":true,"type":"effect","name":"y","spec":"b"},{"enabled":true,"type":"instrument","name":"z","spec":"c"}]})));
-        assert_eq!(st.effects, vec![("y".to_string(), "b".to_string())]);
     }
 }

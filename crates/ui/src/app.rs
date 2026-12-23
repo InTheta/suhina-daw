@@ -4481,6 +4481,8 @@ impl App {
         let studio_full = self.engineer.full() && self.session().is_some();
         if self.pressure_was_visible || studio_full {
             let id = self.projects.active().map(|p| p.0);
+            let name = self.projects.active().and_then(|id| self.projects.name(id)).unwrap_or("Untitled");
+            self.engineer.studio.set_destination(self.studio_target(), name);
             if let Ok(session) = self.projects.session_mut(None)
                 && self.engineer.draw(ui, session, id, &mut self.browser.drag)
             {
@@ -4499,13 +4501,18 @@ impl App {
                     Err(err) => err.to_string(),
                 };
             }
-            if let Some(items) = studio.add.take() {
+            if let Some((items, stamps)) = studio.take_import.take() {
+                self.stop_studio_cue();
+                self.import_pressure_take(&items, stamps);
+            } else if let Some(items) = studio.add.take() {
+                self.stop_studio_cue();
                 self.add_pressure_stems(&items);
                 if studio_full {
                     self.engineer.show_arrangement();
                 }
             }
         }
+        self.poll_studio_cue(ui.ctx());
         if studio_full {
             self.poll_drop(ui.ctx());
             self.plugin_dialog(ui, window);

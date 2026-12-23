@@ -209,3 +209,20 @@ sibling CLI. It lists tabs, reads the active project and checks a supplied
 target before issuing a new project command. No provider runs and no failed
 command is replayed. A dead host-owned stdio handle is separate from this new
 connection. The host must reload its own registration to replace that handle.
+
+## Audition and import local takes
+
+In Generation, pick a take and play a row or drag across its waveform to hear
+a specific section. The cue uses the browser preview voice and leaves arrangement
+playback and selection alone. Peak envelopes load in the background for the first
+128 available files of the active take. A missing or unreadable file has no
+invented waveform. Source and codec are separate. A WAV container cannot prove
+lossless ancestry.
+
+Select the stems to keep, check the destination, then add them together. Each
+goes on its own track at beat zero with warp off. One Undo removes the group.
+Full mixes are separate and imported individually. The optional `requireAll`
+on `clip.addFiles` rejects skipped inputs for Studio. Omit it for stock behavior.
+
+Approved attached MCP clients can operate the same picker. See the
+[Studio command sequence](../../pressure-runtime/README.md#studio-command-sequence).

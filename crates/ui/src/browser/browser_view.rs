@@ -445,28 +445,8 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
             _ => stop_preview(state, projects),
         }
     }
-    // A sample decoded for its preview plays now.
-    if let Some((path, from, data)) = state.take_ready_preview() {
-        // With no project open this opens the previews' own output (ADR 0011).
-        let provided = projects.preview_session_mut().map(|session| session.provide_audio(&path, data));
-        let params = json!({ "path": path.display().to_string(), "from": from, "gain": settings.preview_volume });
-        match provided.and_then(|()| projects.execute("preview.play", &params)) {
-            Ok(_) => state.preview_started(path.display().to_string()),
-            Err(e) => out.status = Some(Status::Error(format!("Cannot preview: {}", e.message().to_owned()))),
-        }
-    }
-    if let Some(e) = state.take_preview_error() {
-        out.status = Some(Status::Error(format!("Cannot preview: {e}")));
-    }
-    // Whether the preview voice still plays, wherever the control for it is shown.
-    let (sounding, started) = preview_sounding(projects);
-    state.observe_preview(sounding, started);
-    // While a sample is being read for its preview, every frame looks for it, so it plays the
-    // moment it is ready.
-    if state.preview_pending() {
-        ui.ctx().request_repaint();
-    } else if state.previewing.is_some() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    if let Err(error) = poll_preview(ui.ctx(), state, projects, settings.preview_volume) {
+        out.status = Some(Status::Error(error));
     }
     // A search on its own thread answers without an input to wake the window.
     if state.searching() {
@@ -2941,6 +2921,40 @@ pub fn preview_sample(state: &mut BrowserState, projects: &mut Projects, path: P
     let _ = projects.execute("preview.stop", &json!({}));
     let _ = state.info(&path, true);
     state.want_preview(path, from);
+}
+
+/// Finish a browser or Studio audition on the independent preview voice.
+/// The caller polls the reader and checks that the destination is still active.
+pub(crate) fn poll_preview(
+    ctx: &egui::Context,
+    state: &mut BrowserState,
+    projects: &mut Projects,
+    gain: i32,
+) -> Result<(), String> {
+    // A sample decoded for its preview plays now.
+    if let Some((path, from, data)) = state.take_ready_preview() {
+        // With no project open this opens the previews' own output (ADR 0011).
+        let provided = projects.preview_session_mut().map(|session| session.provide_audio(&path, data));
+        let params = json!({ "path": path.display().to_string(), "from": from, "gain": gain });
+        match provided.and_then(|()| projects.execute("preview.play", &params)) {
+            Ok(_) => state.preview_started(path.display().to_string()),
+            Err(e) => return Err(format!("Cannot preview: {}", e.message())),
+        }
+    }
+    if let Some(e) = state.take_preview_error() {
+        return Err(format!("Cannot preview: {e}"));
+    }
+    // Whether the preview voice still plays, wherever the control for it is shown.
+    let (sounding, started) = preview_sounding(projects);
+    state.observe_preview(sounding, started);
+    // While a sample is being read for its preview, every frame looks for it, so it plays the
+    // moment it is ready.
+    if state.preview_pending() {
+        ctx.request_repaint();
+    } else if state.previewing.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(30));
+    }
+    Ok(())
 }
 
 /// Stops any preview: the one waiting to be read, and whatever the preview voice plays, even

@@ -125,3 +125,29 @@ If a shared driver negotiates another period, use the observed size explicitly,
 for example `--buffer 480` at 48 kHz (10 ms). The default sweep still covers
 128, 256 and 512. A report with `exit_error` is failed even if capture completed.
 Do not include it in a performance comparison.
+
+## Studio command sequence
+
+Use the attached editor's `command_list` and `command_run` with the active
+`project` from `project.list`. Verify `project.info` before changing anything.
+These commands require Studio and editor consent. The offline sources server
+does not own an editor or an audio device.
+
+1. For an existing file in an allowed root, use `studio.open` with absolute
+   `path` and `expected_target`. Read the new active project and info.
+2. Send `studio.workspace` with `{"view":"generation"}`. Poll `studio.state`
+   until loaded and no longer pending. Use `studio.refresh` after local changes.
+3. Pass a returned take ID as `take` to `studio.take`. Use the current file ID
+   as `file` in `studio.waveform` and `studio.cue`. Pass optional `seconds` to
+   start or seek. Check `launcher.state` for playback and use `studio.stop`.
+4. Use `studio.select` with `{"all":true}` for available stems or `files` for
+   an explicit array of IDs. Review the destination and selected files, then
+   pass the current `review` once to `studio.import`. Poll `studio.state` for
+   completion and verify `project.clips`. Never replay an interrupted import.
+5. Use `edit.undo` or `edit.redo` for the group. Save only to the intended
+   project. To close a clean, stopped, saved tab with no history, send
+   `studio.close` with exact `source` and fresh `expected_target`. Keep one tab open.
+
+For a current tab, include `expected_target` inside params for open and close.
+Set `project` to the active tab ID, `identity` to project_id, `source` to source
+and `editor` to editor_instance. Refresh these after a switch or restart.
