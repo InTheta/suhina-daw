@@ -191,32 +191,28 @@ async fn connect_desktop(key: &str, wait: Duration) -> io::Result<Box<dyn Stream
     }
 }
 
-/// `suhina-cli mcp --attach`: copies stdin to the MCP endpoint of the app of the build in
-/// `folder` and its answers to stdout, until stdin ends. Says which is missing when the
-/// app is not running or does not let agents in.
+/// Keep stdio alive even if the editor has not started yet. Discover the real
+/// attached tool surface locally, without constructing a standalone project.
 pub async fn attach_stdio(folder: &std::path::Path) -> Result<(), String> {
     let key = endpoint::build_key(folder);
-    let stream = match connect_desktop(&key, Duration::from_secs(5)).await {
-        Ok(stream) => stream,
-        Err(e) if endpoint::is_absent(&e) => {
-            return Err(match endpoint::connect(&key, Endpoint::App).await {
-                Ok(_) => "Suhina is running, but it does not let agents in: turn on Settings › Agents and updates › Agents › \
-                          AI agents edit projects"
-                    .into(),
-                Err(_) => format!(
-                    "Suhina is not running: start the suhina app in {} (an agent reaches the app of its own build)",
-                    crate::workspace::display_path(folder)
-                ),
-            });
-        }
-        Err(e) => return Err(format!("could not reach Suhina: {e}")),
-    };
+    let stream = endpoint::connect(&key, Endpoint::Mcp).await.ok();
     run_bridge(&key, stream, tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+fn offline_inventory() -> Box<dyn Stream> {
+    let (client, server) = tokio::io::duplex(65536);
+    let host = AppHost { jobs: mpsc::channel().0, wake: Arc::new(|| {}), consent: watch::channel(Consent::Denied).1 };
+    tokio::spawn(async move {
+        if let Ok(running) = SuhinaMcp::attached(host).serve(tokio::io::split(server)).await {
+            let _ = running.waiting().await;
+        }
+    });
+    Box::new(client)
 }
 
 async fn run_bridge(
     key: &str,
-    stream: Box<dyn Stream>,
+    stream: Option<Box<dyn Stream>>,
     input: impl tokio::io::AsyncRead + Unpin,
     mut output: impl tokio::io::AsyncWrite + Unpin,
 ) -> Result<(), String> {
@@ -225,7 +221,8 @@ async fn run_bridge(
     let mut input = BufReader::new(input).lines();
     let mut init = None;
     let mut pending: Vec<Value> = Vec::new();
-    let mut pipe = Some(BufReader::new(stream));
+    let mut inventory = stream.is_none();
+    let mut pipe = Some(BufReader::new(stream.unwrap_or_else(offline_inventory)));
     let mut answer = Vec::new();
     let mut listing: Option<Value> = None;
     loop {
@@ -279,6 +276,17 @@ async fn run_bridge(
                     output.write_all(format!("{pong}\n").as_bytes()).await.map_err(|e| e.to_string())?;
                     output.flush().await.map_err(|e| e.to_string())?;
                     continue;
+                }
+                if inventory && v["method"] == "tools/call" {
+                    if !fresh_list(&v) || !pending.is_empty() || id.is_none() {
+                        if let Some(id) = id {
+                            offline(&mut output, id).await?;
+                        }
+                        continue;
+                    }
+                    inventory = false;
+                    pipe = None;
+                    answer.clear();
                 }
                 if pipe.is_none() || listing.is_some() {
                     let Some(id) = id else { continue };
@@ -353,6 +361,49 @@ async fn reconnect(key: &str, init: &str) -> io::Result<BufReader<Box<dyn Stream
 }
 
 #[test]
+fn offline_start_lists_attached_tools_then_connects_to_the_first_editor() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let key = format!("cold-{}", std::process::id());
+        let (client, bridge) = tokio::io::duplex(65536);
+        let (read, write) = tokio::io::split(bridge);
+        let scenario = async {
+            let (read, mut send) = tokio::io::split(client);
+            let mut replies = BufReader::new(read).lines();
+            let hello = json!({"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"test","version":"1"},"capabilities":{}}});
+            send.write_all(format!("{hello}\n").as_bytes()).await.unwrap();
+            assert!(replies.next_line().await.unwrap().unwrap().contains("serverInfo"));
+            for v in [
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","method":"tools/list","id":2}),
+            ] {
+                send.write_all(format!("{v}\n").as_bytes()).await.unwrap();
+            }
+            let inventory: Value = serde_json::from_str(&replies.next_line().await.unwrap().unwrap()).unwrap();
+            assert!(inventory["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "command_run"));
+            let call = |id, cmd| json!({"jsonrpc":"2.0","method":"tools/call","id":id,"params":{"name":"command_run","arguments":{"id":cmd,"params":{}}}});
+            for (id, cmd) in [(3, "project.save"), (4, "project.list")] {
+                send.write_all(format!("{}\n",call(id,cmd)).as_bytes()).await.unwrap();
+            }
+            assert!(replies.next_line().await.unwrap().unwrap().contains("-32001"));
+            let mut listener = Listener::bind(&key, Endpoint::Mcp).unwrap();
+            let (read, mut write) = tokio::io::split(listener.accept().await.unwrap());
+            let mut incoming = BufReader::new(read).lines();
+            assert_eq!(incoming.next_line().await.unwrap().unwrap(),hello.to_string());
+            write.write_all(b"{\"id\":1,\"result\":{}}\n").await.unwrap();
+            assert!(incoming.next_line().await.unwrap().unwrap().contains("notifications/initialized"));
+            assert_eq!(incoming.next_line().await.unwrap().unwrap(),call(4,"project.list").to_string());
+            write.write_all(b"{\"id\":4,\"result\":{}}\n").await.unwrap();
+            assert!(replies.next_line().await.unwrap().unwrap().contains("\"id\":4"));
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (result, ()) = tokio::join!(run_bridge(&key, None, read, write), scenario);
+            result.unwrap();
+        }).await.unwrap();
+    });
+}
+
+#[test]
 fn disconnected_edits_are_not_replayed_on_a_new_session() {
     restart_scenario(false);
 }
@@ -370,7 +421,7 @@ fn restart_scenario(discovery: bool) {
         let (old, old_server) = tokio::io::duplex(4096);
         let (client, bridge) = tokio::io::duplex(4096);
         let (read, write) = tokio::io::split(bridge);
-        let task = run_bridge(&key, Box::new(old), read, write);
+        let task = run_bridge(&key, Some(Box::new(old)), read, write);
         let scenario = async {
             let (read, mut send) = tokio::io::split(client);
             let mut replies = BufReader::new(read).lines();
