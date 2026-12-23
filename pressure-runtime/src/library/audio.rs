@@ -122,7 +122,7 @@ fn mp3(mut reader: BufReader<fs::File>, bytes: u64) -> R<Header> {
     })
 }
 
-fn inspect(row: &mut V, path: &Path) -> R<()> {
+pub(super) fn inspect(row: &mut V, path: &Path, extension: Option<&str>) -> R<()> {
     let meta =
         fs::symlink_metadata(path).inspect_err(|e| row["missing"] = json!(e.kind() == io::ErrorKind::NotFound))?;
     if !meta.is_file() {
@@ -139,7 +139,7 @@ fn inspect(row: &mut V, path: &Path) -> R<()> {
     row["sample_rate"] = json!(header.rate);
     row["duration_seconds"] = json!(header.seconds);
     row["duration_estimated"] = json!(header.estimated);
-    if !path.extension().and_then(|x| x.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case(header.codec)) {
+    if !extension.is_some_and(|ext| ext.eq_ignore_ascii_case(header.codec)) {
         return Err("File extension does not match audio header".into());
     }
     Ok(())
@@ -156,7 +156,9 @@ pub(super) fn describe(row: &mut V, path: Option<&Path>) {
     row["missing"] = json!(path.is_none());
     row["error"] = match path {
         None => json!("No local file for this stem"),
-        Some(p) => inspect(row, p).err().map_or(V::Null, |e| json!(e.to_string())),
+        Some(p) => {
+            inspect(row, p, p.extension().and_then(|x| x.to_str())).err().map_or(V::Null, |e| json!(e.to_string()))
+        }
     };
 }
 

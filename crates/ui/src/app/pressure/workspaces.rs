@@ -519,6 +519,9 @@ impl Engineer {
             self.studio.notice.clear();
         }
         self.studio.poll(ui);
+        if let Some(update) = self.studio.take_library_update() {
+            self.suno.receive_songs(&update);
+        }
         self.suno.poll(ui.ctx());
         let mut changed = strip(ui, s, &mut self.workspace);
         if s.arrangement_versions().1.is_some() {
@@ -530,7 +533,7 @@ impl Engineer {
         workspace_sections(ui, view, |ui, section| match (view, section) {
             (View::Generation, 0) => {
                 ui.heading("Suno library");
-                self.suno.draw(ui, drag, &mut self.studio.add);
+                self.suno.draw(ui, drag, &mut self.studio);
             }
             (View::Generation, 1) => {
                 ui.heading("Stem import");

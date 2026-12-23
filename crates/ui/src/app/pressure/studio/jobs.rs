@@ -1,0 +1,406 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Generation is staged in the active editor. Only submission reaches a paid endpoint.
+use super::*;
+mod panel;
+
+#[derive(Default)]
+pub(super) struct Jobs {
+    current: Option<Value>,
+    history: Vec<Value>,
+    suno: bool,
+    request: Option<(String, Receiver<Result<Value, String>>)>,
+    result: Value,
+    library_update: Option<Value>,
+    error: Option<String>,
+}
+
+fn fresh(uuid: bool) -> Result<String, String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| "Cannot allocate request ID")?;
+    bytes[6] = bytes[6] & 15 | 64;
+    bytes[8] = bytes[8] & 63 | 128;
+    let s = format!("{:032x}", u128::from_be_bytes(bytes));
+    Ok(if uuid { format!("{}-{}-{}-{}-{}", &s[..8], &s[8..12], &s[12..16], &s[16..20], &s[20..]) } else { s })
+}
+
+fn visible_job(mut v: Value) -> Value {
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("path");
+    }
+    v
+}
+
+impl Jobs {
+    fn busy(&self) -> bool {
+        self.request.is_some()
+    }
+    fn send(&mut self, payload: Value) -> Result<(), String> {
+        let op = payload["op"].as_str().ok_or("Missing operation")?.to_owned();
+        let (tx, rx) = channel();
+        std::thread::Builder::new()
+            .name("studio-generation".into())
+            .spawn(move || {
+                let _ = tx.send(review(payload));
+            })
+            .map_err(|_| "Could not start Studio worker")?;
+        self.request = Some((op, rx));
+        self.result = Value::Null;
+        self.error = None;
+        Ok(())
+    }
+}
+
+impl Studio {
+    pub(super) fn invalidate_job(&mut self) {
+        self.confirmed = false;
+        if self.jobs.current.as_ref().is_some_and(|j| matches!(j["state"].as_str(), Some("draft" | "confirmed"))) {
+            self.jobs.current = None;
+        }
+    }
+
+    pub(in crate::app) fn job_action(&mut self, ui: &Ui, command: &str, params: Value) {
+        if let Err(message) = self.generation(command, &params, ui.ctx()) {
+            self.status = message;
+        }
+    }
+
+    fn draft_job(&mut self, p: &Value) -> Result<(), String> {
+        let provider = p["provider"].as_str().ok_or("Choose a provider")?;
+        let prompt = p["prompt"].as_str().map(str::trim);
+        let audio = p["audio_id"].as_str();
+        let (model, cost) = match (provider, prompt, audio) {
+            ("suno", None, Some(_)) => ("Unlocked audio", "Cached or unlocked audio only. No credit purchase."),
+            ("suno", Some(_), None) => {
+                ("Suno default", "One paid request for two songs. Check Suno costs before confirming.")
+            }
+            ("lyria", Some(_), None) => ("google/lyria-4", "One paid OpenRouter request. Final cost unknown."),
+            _ => return Err("Choose a prompt or an existing Suno audio ID".into()),
+        };
+        if prompt.is_some_and(|s| s.is_empty() || s.chars().count() > 4000) {
+            return Err("Enter 1–4000 characters".into());
+        }
+        let id = fresh(true)?;
+        let review = fresh(false)?;
+        self.prompt = prompt.unwrap_or_default().into();
+        self.confirmed = false;
+        self.jobs.suno = provider == "suno";
+        self.jobs.current = Some(json!({"id":id,"review":review,"provider":provider,"model":model,
+            "destination":self.destination_name,"target":self.destination,"state":"draft","paid":prompt.is_some(),
+            "credit_impact":cost,"prompt":prompt,"audio_id":audio,"message":"Review the request before confirming."}));
+        self.jobs.error = None;
+        self.jobs.result = Value::Null;
+        self.status = "Draft ready. Nothing sent.".into();
+        Ok(())
+    }
+
+    fn match_job(&self, p: &Value) -> Result<Value, String> {
+        self.jobs
+            .current
+            .as_ref()
+            .filter(|j| j["id"] == p["id"])
+            .cloned()
+            .ok_or_else(|| "Check the current generation job ID".into())
+    }
+
+    fn change_job(&mut self, command: &str, p: &Value) -> Result<(), String> {
+        let mut j = self.match_job(p)?;
+        let state = j["state"].as_str().unwrap_or_default();
+        if command == "studio.generationCancel" {
+            match state {
+                "draft" | "confirmed" => {
+                    j["state"] = json!("cancelled");
+                    j["message"] = json!("Cancelled before submission.");
+                }
+                "running" | "unknown" => {
+                    self.jobs.send(json!({"op":"generation_cancel","id":p["id"]}))?;
+                    j["message"] = json!("Checking cancellation. Provider charges may still apply.");
+                }
+                _ => return Err("This job cannot be cancelled".into()),
+            }
+        } else {
+            if j["target"] != json!(self.destination)
+                || j["destination"] != self.destination_name
+                || j["prompt"].as_str().unwrap_or_default() != self.prompt
+            {
+                return Err("Inputs changed. Prepare a fresh draft.".into());
+            }
+            if command == "studio.generationConfirm" {
+                if state != "draft" || j["review"] != p["review"] || p["accept_cost"] != j["paid"] {
+                    return Err("Review the current draft and its credit impact".into());
+                }
+                j["state"] = json!("confirmed");
+                j["message"] = json!("Confirmed. Ready for one submission.");
+            } else {
+                if state != "confirmed" {
+                    return Err("Confirm this draft once before submitting".into());
+                }
+                let mut request =
+                    json!({"op":"generation_submit","id":j["id"],"provider":j["provider"],"confirmed":true});
+                let input = if j["paid"] == true { "prompt" } else { "audio_id" };
+                request[input] = j[input].clone();
+                self.jobs.send(request)?;
+                j["state"] = json!("running");
+                j["message"] = json!("Submitted once. Check status before any further action.");
+            }
+        }
+        j.as_object_mut().ok_or("Invalid generation draft")?.remove("review");
+        self.status = j["message"].as_str().unwrap_or_default().into();
+        self.jobs.current = Some(j);
+        self.confirmed = false;
+        Ok(())
+    }
+
+    pub(in crate::app) fn generation(
+        &mut self,
+        command: &str,
+        p: &Value,
+        ctx: &egui::Context,
+    ) -> Result<Value, String> {
+        self.poll_jobs(ctx);
+        if self.destination.is_none() || self.take_preview {
+            return Err("Select a live project".into());
+        }
+        let op = self.jobs.request.as_ref().map(|(op, _)| op.as_str());
+        if op.is_some()
+            && command != "studio.generationStatus"
+            && !(command == "studio.generationCancel" && op == Some("generation_submit"))
+        {
+            return Err("Wait for the pending generation operation".into());
+        }
+        match command {
+            "studio.generationDraft" => self.draft_job(p)?,
+            "studio.generationConfirm" | "studio.generationSubmit" | "studio.generationCancel" => {
+                self.change_job(command, p)?
+            }
+            "studio.generationStatus" => {
+                if let Some(id) = p.get("id") {
+                    if self
+                        .jobs
+                        .current
+                        .as_ref()
+                        .is_some_and(|j| &j["id"] == id && j["state"] != "unknown" && j["state"] != "running")
+                    {
+                        // Local drafts and terminal results need no worker round trip.
+                    } else if self.jobs.busy() {
+                        self.match_job(p)?;
+                    } else {
+                        if self
+                            .jobs
+                            .current
+                            .as_ref()
+                            .is_some_and(|j| matches!(j["state"].as_str(), Some("draft" | "confirmed")))
+                        {
+                            return Err("Cancel the current draft before loading history".into());
+                        }
+                        self.jobs.send(json!({"op":"generation_status","id":id}))?;
+                    }
+                }
+            }
+            "studio.generationList" => self.jobs.send(json!({"op":"generation_list"}))?,
+            "studio.generationPreview" => {
+                let j = self.match_job(p)?;
+                if j["state"] != "complete" || !j["path"].is_string() || self.pending.is_some() {
+                    return Err("Wait for verified local audio and the take library".into());
+                }
+                self.jobs.send(json!({"op":"studio_files"}))?;
+            }
+            "studio.generationLibrary" => {
+                let op = match p["action"].as_str() {
+                    Some("status") => "suno_status",
+                    Some("costs") => "suno_costs",
+                    Some("search") => "suno_library",
+                    Some("stems") => "suno_stems",
+                    Some("analysis") => "suno_analysis",
+                    Some("draft") => "studio_draft",
+                    _ => return Err("Unknown library action".into()),
+                };
+                self.jobs
+                    .send(json!({"op":op,"query":p["query"],"group_id":p["group_id"],"audio_id":p["audio_id"]}))?;
+            }
+            _ => return Err("Unknown generation action".into()),
+        }
+        ctx.request_repaint();
+        Ok(self.generation_snapshot())
+    }
+
+    pub(in crate::app) fn generation_snapshot(&self) -> Value {
+        json!({"job":self.jobs.current.clone().map(visible_job),"pending":self.jobs.busy(),
+            "jobs":self.jobs.history,"result":self.jobs.result,"error":self.jobs.error,"project":self.destination.map(|d|d.0)})
+    }
+
+    pub(in crate::app::pressure) fn take_library_update(&mut self) -> Option<Value> {
+        self.jobs.library_update.take()
+    }
+
+    pub(super) fn poll_jobs(&mut self, ctx: &egui::Context) {
+        let Some((op, rx)) = self.jobs.request.take() else { return };
+        let v = match rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.jobs.request = Some((op, rx));
+                ctx.request_repaint_after(Duration::from_millis(120));
+                return;
+            }
+            Ok(Ok(v)) => v,
+            _ => Value::Null,
+        };
+        if let Err(e) = self.finish_job(&op, v) {
+            if matches!(op.as_str(), "generation_submit" | "generation_cancel")
+                && let Some(j) = &mut self.jobs.current
+            {
+                j["state"] = json!("unknown");
+                j["message"] = json!("Outcome unknown. Check job history and usage before another request.");
+            }
+            self.status = e.clone();
+            self.jobs.error = Some(e);
+        }
+    }
+
+    fn finish_job(&mut self, op: &str, mut v: Value) -> Result<(), String> {
+        if v["ok"] != true && !v["state"].is_string() {
+            return Err(v["message"].as_str().unwrap_or("No verified response. Check history before retrying.").into());
+        }
+        match op {
+            "generation_list" => {
+                self.jobs.history =
+                    v["jobs"].as_array().ok_or("Missing history")?.iter().take(100).cloned().map(visible_job).collect();
+                self.status = format!("{} recent generation jobs", self.jobs.history.len());
+            }
+            "generation_submit" | "generation_status" | "generation_cancel" => {
+                if !v["id"].is_string() || !v["state"].is_string() {
+                    return Err("Missing job receipt".into());
+                }
+                if let Some(prev) = &self.jobs.current
+                    && prev["id"] == v["id"]
+                {
+                    for field in ["destination", "model", "credit_impact", "audio_id", "paid"] {
+                        if v[field].is_null() {
+                            v[field] = prev[field].clone();
+                        }
+                    }
+                } else if op != "generation_status" {
+                    return Err("Unexpected job ID".into());
+                }
+                self.status = v["message"].as_str().unwrap_or("Job updated").into();
+                self.confirmed = false;
+                self.jobs.current = Some(v);
+            }
+            "studio_files" => {
+                let path = self
+                    .jobs
+                    .current
+                    .as_ref()
+                    .and_then(|j| j["path"].as_str())
+                    .map(PathBuf::from)
+                    .ok_or("No published audio")?;
+                let rows = v["files"].as_array().ok_or("Missing take inventory")?;
+                self.load_takes(rows, None);
+                self.loaded = true;
+                let (take, index, row) = self
+                    .takes
+                    .iter()
+                    .find_map(|(t, rows)| {
+                        rows.iter()
+                            .enumerate()
+                            .find(|(_, r)| r.path.as_ref() == Some(&path) && r.unavailable.is_none())
+                            .map(|(index, r)| (t.clone(), index, r))
+                    })
+                    .ok_or("Published file unavailable in the take library")?;
+                let name = row.name.clone();
+                self.active = take;
+                self.page = Page::Stems;
+                let state = self.take_command("studio.state", &json!({}))?;
+                let file = &state["files"][index]["id"];
+                self.take_command("studio.cue", &json!({"file":file}))?;
+                self.jobs.result = json!({"preview":name,"file":file});
+                self.status = format!("Preview · {name}");
+            }
+            _ => {
+                if op == "studio_draft" {
+                    self.invalidate_job();
+                    self.jobs.suno = false;
+                    self.receive(&v);
+                }
+                if v["songs"].is_array() {
+                    self.jobs.library_update = Some(v.clone());
+                }
+                if let Some(rows) = v["songs"].as_array_mut() {
+                    for row in rows {
+                        if let Some(obj) = row.as_object_mut() {
+                            obj.remove("path");
+                        }
+                    }
+                    // The stem response mirrors songs with local paths.
+                    if op == "suno_stems" {
+                        v["data"]["stems"] = v["songs"].clone();
+                    }
+                }
+                self.status = v["message"].as_str().unwrap_or("Library updated").into();
+                self.jobs.result = v;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn generation_approval_is_bound_to_contents_and_destination() {
+        let mut studio = Studio::default();
+        studio.set_destination(Some((1, 1)), "First");
+        studio.draft_job(&json!({"provider":"lyria","prompt":"acoustic"})).unwrap();
+        let mut p = studio.jobs.current.clone().unwrap();
+        p["accept_cost"] = json!(false);
+        assert!(studio.change_job("studio.generationConfirm", &p).is_err());
+        p["accept_cost"] = json!(true);
+        studio.change_job("studio.generationConfirm", &p).unwrap();
+        assert!(studio.change_job("studio.generationConfirm", &p).is_err());
+        studio.prompt.push('x');
+        assert!(studio.change_job("studio.generationSubmit", &p).is_err());
+        studio.set_destination(Some((2, 2)), "Second");
+        assert!(studio.jobs.current.is_none());
+        assert!(studio.change_job("studio.generationSubmit", &p).is_err());
+    }
+    #[test]
+    fn remote_library_results_update_the_picker_once_and_keep_paths_local() {
+        let mut s = Studio::default();
+        s.finish_job("suno_library", json!({"ok":true,"songs":[{"title":"Mix","path":"private"}]})).unwrap();
+        assert!(s.generation_snapshot()["result"]["songs"][0]["path"].is_null());
+        assert_eq!(s.take_library_update().unwrap()["songs"][0]["path"], "private");
+        assert!(s.take_library_update().is_none());
+    }
+
+    #[test]
+    fn a_late_result_cannot_follow_the_user_to_another_tab() {
+        let mut s = Studio::default();
+        s.set_destination(Some((1, 1)), "First");
+        let (tx, rx) = channel();
+        s.jobs.request = Some(("studio_draft".into(), rx));
+        tx.send(Ok(json!({"ok":true,"draft":"wrong tab"}))).unwrap();
+        s.set_destination(Some((2, 2)), "Second");
+        s.poll_jobs(&egui::Context::default());
+        assert!(s.prompt.is_empty());
+        assert!(!s.jobs.busy());
+        assert!(s.jobs.current.is_none());
+    }
+
+    #[test]
+    fn cancelled_drafts_and_lost_receipts_never_resubmit() {
+        let mut s = Studio::default();
+        s.set_destination(Some((3, 3)), "Third");
+        s.draft_job(&json!({"provider":"suno","prompt":"beat"})).unwrap();
+        let p = s.jobs.current.clone().unwrap();
+        s.change_job("studio.generationCancel", &p).unwrap();
+        assert!(s.change_job("studio.generationSubmit", &p).is_err());
+        let (tx, rx) = channel();
+        drop(tx);
+        s.jobs.request = Some(("generation_submit".into(), rx));
+        s.poll_jobs(&egui::Context::default());
+        assert_eq!(s.jobs.current.as_ref().unwrap()["state"], "unknown");
+        assert!(s.change_job("studio.generationSubmit", &p).is_err());
+        assert!(!s.jobs.busy());
+    }
+}
