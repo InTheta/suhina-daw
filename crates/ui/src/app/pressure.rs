@@ -11,6 +11,7 @@ use std::{
 };
 use suhina_session::Session;
 
+mod cue;
 mod playback;
 mod studio;
 mod workspaces;
@@ -42,6 +43,7 @@ pub(super) struct Engineer {
     workspace: workspaces::Workspace,
     pub(super) studio_enabled: bool,
     pub(super) studio: studio::Studio,
+    cue_owner: Option<((u32, u64), Option<std::path::PathBuf>)>,
     provider: usize,
     status: Option<Value>,
     checking: Option<Receiver<Result<Value, String>>>,
@@ -414,6 +416,7 @@ impl Engineer {
             identity: key,
             benchmark: self.benchmark.take(),
             studio: std::mem::take(&mut self.studio),
+            cue_owner: self.cue_owner.take(),
             workspace: std::mem::take(&mut self.workspace),
             studio_enabled: self.studio_enabled,
             suno: std::mem::take(&mut self.suno),

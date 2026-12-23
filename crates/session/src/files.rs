@@ -462,6 +462,7 @@ pub(crate) fn add_files(session: &mut Session, params: &Value) -> Result<Value, 
         _ => {}
     }
     let separate = Args::new(params).flag("separate")?;
+    let require_all = Args::new(params).flag("requireAll")?;
     let stack = Args::new(params).flag("stack")?;
     let stretch = match Args::new(params).opt_text("warp")? {
         None => Some(StretchMode::Rhythmic),
@@ -516,7 +517,7 @@ pub(crate) fn add_files(session: &mut Session, params: &Value) -> Result<Value, 
     for path in paths.iter().skip(MAX_FILES) {
         skipped.push(json!({ "path": path, "reason": format!("more than {MAX_FILES} files in one go") }));
     }
-    if sources.is_empty() && stems_paths.is_empty() {
+    if (sources.is_empty() && stems_paths.is_empty()) || (require_all && !skipped.is_empty()) {
         let reasons: Vec<String> = skipped
             .iter()
             .map(|s| format!("{}: {}", s["path"].as_str().unwrap_or(""), s["reason"].as_str().unwrap_or("")))
@@ -616,7 +617,7 @@ pub(crate) fn add_files(session: &mut Session, params: &Value) -> Result<Value, 
             Err(reason) => skipped.push(json!({ "path": path, "reason": reason.message })),
         }
     }
-    if placed.is_empty() {
+    if placed.is_empty() || (require_all && !skipped.is_empty()) {
         let reasons: Vec<String> = skipped
             .iter()
             .map(|s| format!("{}: {}", s["path"].as_str().unwrap_or(""), s["reason"].as_str().unwrap_or("")))

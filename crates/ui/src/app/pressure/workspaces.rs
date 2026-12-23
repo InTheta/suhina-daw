@@ -9,6 +9,7 @@ use crate::kit::{
 use suhina_engine::model::TrackId;
 
 mod preview;
+mod remote;
 mod tasks;
 use tasks::{Receipt, Task};
 type Target = (u32, u64);
@@ -51,6 +52,9 @@ impl Workspace {
             self.view = target;
         }
         self.view == target
+    }
+    pub(super) fn generation(&self) -> bool {
+        self.view == View::Generation
     }
     pub(super) fn full(&self) -> bool {
         self.view != View::Arrangement

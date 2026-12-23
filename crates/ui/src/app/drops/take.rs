@@ -77,6 +77,10 @@ impl Reviewed {
     // decoded_audio checks the project pool before the newly supplied audio. Never silently
     // substitute a previously cached recording for the file that was just reviewed.
     fn check_pool(&self, session: &Session) -> Result<(), &'static str> {
+        let loaded = session.loaded_audio_paths();
+        if self.resolved.iter().any(|file| loaded.contains(file)) {
+            return Err("A selected file is already loaded in this project. Select only new stems.");
+        }
         for path in &self.paths {
             let absolute = std::path::absolute(path).map_err(|_| "Invalid stem path.")?;
             if session.audio().files.contains_key(absolute.to_string_lossy().as_ref()) {
@@ -131,7 +135,7 @@ impl Reviewed {
             session.provide_audio(path, std::sync::Arc::clone(data));
         }
         let count = decoded.len();
-        let params = json!({"paths":self.paths,"start":0.0,"separate":true,"warp":"off","require_all":true});
+        let params = json!({"paths":self.paths,"start":0.0,"separate":true,"warp":"off","requireAll":true});
         let Some(result) = app.run_drop(vec![("clip.addFiles", params)]) else {
             if let Status::Error(message) = &app.status {
                 app.engineer.studio.notice = message.clone();

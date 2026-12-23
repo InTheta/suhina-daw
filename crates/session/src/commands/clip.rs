@@ -1088,6 +1088,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 ParamType::Bool,
                 "one track per clip, side by side, instead of one after another (default false)",
             ),
+            optional(
+                "requireAll",
+                ParamType::Bool,
+                "reject the entire import if any file or clip would be skipped (default false)",
+            ),
             optional("stack", ParamType::Bool, "in the arrangement, keep the clips the new ones cover (default false)"),
             optional(
                 "warp",

@@ -1,0 +1,74 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The attached bridge runs these commands on the same editor thread as the picker.
+use super::*;
+use crate::App;
+
+impl App {
+    /// Advertise editor-only controls in the native package.
+    pub fn studio_enabled(&self) -> bool {
+        self.engineer.studio_enabled && self.engineer.workspace.preview_peak.is_none()
+    }
+
+    /// Operate on the active project using the same review, cue and drop paths as the UI.
+    pub fn studio_command(&mut self, project: Option<u32>, id: &str, params: &Value) -> Result<Value, String> {
+        if !self.studio_enabled() || !self.settings.agents {
+            return Err("Studio control is disabled".into());
+        }
+        let target = self.studio_target().ok_or("Open a project first")?;
+        if project != Some(target.0) && !(project.is_none() && id == "studio.state") {
+            return Err("Read the active project again".into());
+        }
+        let ctx = self.frame_ctx.clone().ok_or("Editor is starting")?;
+        let name = self.projects.active().and_then(|p| self.projects.name(p)).unwrap_or("Untitled");
+        self.engineer.studio.set_destination(Some(target), name);
+        if id != "studio.state" && id != "studio.stop" && (self.dialog_holds_actions() || self.settings_open) {
+            return Err("Finish the open editor dialog first".into());
+        }
+        if id == "studio.workspace" {
+            let view = match params["view"].as_str() {
+                Some("arrangement") => View::Arrangement,
+                Some("generation") => View::Generation,
+                Some("mastering") => View::Mastering,
+                Some("agents") => View::Agents,
+                _ => return Err("Choose arrangement, generation, agents or mastering".into()),
+            };
+            if view != View::Generation {
+                self.stop_studio_cue();
+            }
+            self.engineer.open_workspace(&ctx, view);
+        } else if id != "studio.state" && id != "studio.stop" && !self.engineer.workspace.generation() {
+            return Err("Select Generation with studio.workspace first".into());
+        }
+        if id == "studio.import" && self.pending_drop.is_some() {
+            return Err("Wait for the current import to finish.".into());
+        }
+        let mut result = if id == "studio.workspace" {
+            self.engineer.studio.take_command("studio.state", &json!({}))?
+        } else {
+            self.engineer.studio.take_command(id, params)?
+        };
+        if let Some((items, stamps)) = self.engineer.studio.take_import.take() {
+            self.stop_studio_cue();
+            self.import_pressure_take(&items, stamps);
+            if self.pending_drop.is_none() {
+                return Err(self.engineer.studio.remote_notice());
+            }
+        }
+        if self.engineer.studio.cue.is_some() {
+            self.poll_studio_cue(&ctx);
+        }
+        result["workspace"] = json!(match self.engineer.workspace.view {
+            View::Generation => "generation",
+            View::Agents => "agents",
+            View::Mastering => "mastering",
+            View::Arrangement => "arrangement",
+        });
+        result["import_pending"] = json!(self.pending_drop.is_some());
+        result["notice"] = json!(self.engineer.studio.remote_notice());
+        result["project"] = json!(target.0);
+        ctx.request_repaint();
+        Ok(result)
+    }
+}

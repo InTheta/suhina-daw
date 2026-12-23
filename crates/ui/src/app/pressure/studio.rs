@@ -12,6 +12,7 @@ use crate::kit::{
 use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
 
 mod takes;
+mod waves;
 use takes::{Take, TakeFile};
 
 type TakeImport = (Vec<BrowserItem>, Vec<(u64, SystemTime)>);
@@ -115,6 +116,11 @@ pub(in crate::app) struct Studio {
     pub(in crate::app) take_import: Option<TakeImport>,
     pub(in crate::app) cue: Option<Option<PathBuf>>,
     pub(in crate::app) cueing: Option<PathBuf>,
+    pub(in crate::app) seek_from: f64,
+    pub(in crate::app) cue_seconds: f64,
+    waves: waves::Waves,
+    take_review: Option<(String, Value)>,
+    take_preview: bool,
     destination: Option<(u32, u64)>,
     destination_name: String,
     pub(in crate::app) insert: Option<(&'static str, Value)>,

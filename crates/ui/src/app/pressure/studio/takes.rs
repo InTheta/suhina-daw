@@ -5,6 +5,8 @@
 //! importer rechecks the exact file version before adding any tracks.
 use super::*;
 
+mod remote;
+
 const MAX_STEMS: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -20,6 +22,8 @@ pub(super) struct TakeFile {
     selected: bool,
     stamp: Option<(u64, SystemTime)>,
     detail: String,
+    seconds: f64,
+    metadata: Value,
     unavailable: Option<String>,
 }
 
@@ -72,40 +76,50 @@ impl TakeFile {
             Some(error) => format!("{source} · {error}"),
             None => format!("{source} · {codec} · {rate} Hz · {estimate}{seconds:.2} s"),
         };
-        Some((take, Self { item, path, name, selected: false, stamp, detail, unavailable }))
+        let metadata = json!({"source":row["source"],"codec":row["codec"],"sample_rate":row["sample_rate"],"duration_estimated":row["duration_estimated"],"missing":row["missing"]});
+        Some((take, Self { item, path, name, selected: false, stamp, detail, seconds, metadata, unavailable }))
     }
 
     fn draw(&self, ui: &mut Ui, cueing: Option<&PathBuf>, cue: &mut Option<Option<PathBuf>>, busy: bool) -> bool {
         let playing = self.path.is_some() && self.path.as_ref() == cueing;
         let reason = self.unavailable.as_deref().or(busy.then_some("Refresh in progress"));
-        let changed = ui
-            .horizontal(|ui| {
-                let width = (ui.available_width() - 52. - ui.spacing().item_spacing.x).max(24.);
-                let (id, rect) = ui.allocate_space(egui::vec2(width, HEIGHT));
-                let (short, _) = middle_cut(ui.painter(), &self.name, &theme::ui_font(theme::TEXT_SMALL), width - 19.);
-                let cell = widgets::cell(ui, rect, reason.is_none());
-                let select =
-                    widgets::check_box_named(&cell, cell.painter(), rect, id, (&short, &self.name), self.selected)
-                        .on_hover_text(&self.name)
-                        .on_disabled_hover_text(reason.unwrap_or_default());
-                show_focus(ui, &select);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 34. - ui.spacing().item_spacing.x).max(24.);
+            let (id, rect) = ui.allocate_space(egui::vec2(width, HEIGHT));
+            let (short, _) = middle_cut(ui.painter(), &self.name, &theme::ui_font(theme::TEXT_SMALL), width - 19.);
+            let cell = widgets::cell(ui, rect, reason.is_none());
+            let select = widgets::check_box_named(&cell, cell.painter(), rect, id, (&short, &self.name), self.selected)
+                .on_hover_text(&self.name)
+                .on_disabled_hover_text(reason.unwrap_or_default());
+            show_focus(ui, &select);
 
-                let (id, rect) = ui.allocate_space(egui::vec2(52., HEIGHT));
-                let cell = widgets::cell(ui, rect, playing || (reason.is_none() && self.path.is_some()));
-                let action = if playing { "Stop" } else { "Play" };
-                let label = format!("{action} {}", self.name);
-                let button = widgets::button_with_id(&cell, cell.painter(), rect, id, action, &label, playing)
-                    .on_hover_text(format!("{label} · Preview only"))
-                    .on_disabled_hover_text(reason.unwrap_or("No local audio"));
-                show_focus(ui, &button);
-                if button.clicked() {
-                    *cue = Some(if playing { None } else { self.path.clone() });
-                }
-                select.clicked()
-            })
-            .inner;
-        ui.small(&self.detail);
-        changed
+            let (_, rect) = ui.allocate_space(egui::vec2(34., HEIGHT));
+            let cell = widgets::cell(ui, rect, playing || (reason.is_none() && self.path.is_some()));
+            let action = if playing { "Stop" } else { "Play" };
+            let label = format!("{action} {}", self.name);
+            let button = widgets::button_area(&cell, rect, ui.scope_id().with("stem-cue"), &label)
+                .on_hover_text(format!("{label} · Preview only"))
+                .on_disabled_hover_text(reason.unwrap_or("No local audio"));
+            let style = BUTTON.attribute("kind", "preview").response(&button).enter();
+            let ink = widgets::hover_face(&cell, cell.painter(), rect, &style, &button, playing, 5.);
+            let mid = rect.center();
+            if playing {
+                cell.painter().rect_filled(egui::Rect::from_center_size(mid, egui::vec2(9., 9.)), 1., ink);
+            } else {
+                cell.painter().add(egui::Shape::convex_polygon(
+                    vec![mid + egui::vec2(-3., -5.), mid + egui::vec2(5., 0.), mid + egui::vec2(-3., 5.)],
+                    ink,
+                    egui::Stroke::NONE,
+                ));
+            }
+            drop(style);
+            show_focus(ui, &button);
+            if button.clicked() {
+                *cue = Some(if playing { None } else { self.path.clone() });
+            }
+            select.clicked()
+        })
+        .inner
     }
 }
 
@@ -159,6 +173,7 @@ fn import(rows: &[TakeFile], single: bool) -> Result<TakeImport, &'static str> {
 impl Studio {
     pub(in crate::app) fn set_destination(&mut self, target: Option<(u32, u64)>, name: &str) {
         if self.destination != target {
+            self.take_review = None;
             self.stop_cue();
             self.take_import = None;
             for file in self.takes.values_mut().flatten() {
@@ -181,6 +196,8 @@ impl Studio {
 
     pub(super) fn load_takes(&mut self, rows: &[Value], select: Option<&str>) {
         self.stop_cue();
+        self.waves = waves::Waves::default();
+        self.take_review = None;
         self.takes.clear();
         let mut seen = std::collections::HashSet::new();
         for (take, file) in rows.iter().take(2048).filter_map(TakeFile::read) {
@@ -212,10 +229,13 @@ impl Studio {
                 row.selected = false;
             }
         }
+        self.take_review = None;
+        self.waves = waves::Waves::default();
         self.active = take;
     }
 
     pub(in crate::app::pressure) fn preview_stems(&mut self) {
+        self.take_preview = true;
         self.loaded = true;
         self.active = Take {
             full_mix: false,
@@ -242,6 +262,8 @@ impl Studio {
             path: None,
             name: format!("{:02} {part} - {}.wav", i + 1, self.active.name.replace(" / ", " - ")),
             selected: true,
+            seconds: 192.,
+            metadata: Value::Null,
             stamp: None,
             detail: "Preview · WAV · 48000 Hz · 192.00 s".into(),
             unavailable: Some("Preview fixture · no audio file".into()),
@@ -257,6 +279,8 @@ impl Studio {
                 || (!self.loaded && self.pending.is_none())
             {
                 self.stop_cue();
+                self.take_review = None;
+                self.waves = waves::Waves::default();
                 self.takes.clear();
                 self.loaded = true;
                 self.submit(ui, json!({"op":"studio_files"}));
@@ -303,6 +327,7 @@ impl Studio {
                 let select = button(ui, label);
                 show_focus(ui, &select);
                 if select.clicked() {
+                    self.take_review = None;
                     for row in rows.iter_mut() {
                         row.selected = on && row.unavailable.is_none();
                     }
@@ -324,6 +349,7 @@ impl Studio {
                 && batch.is_ok()
                 && let Ok(batch) = import(rows, self.active.full_mix)
             {
+                self.take_review = None;
                 self.take_import = Some(batch);
                 self.cue = Some(None);
                 for file in rows.iter_mut() {
@@ -334,17 +360,66 @@ impl Studio {
         if rows.iter().filter(|row| row.selected).count() > MAX_STEMS {
             ui.small("Select up to 16 stems at once.");
         }
+        ui.small("Click or drag a waveform to listen · Select files with the checkboxes");
+        self.waves.update(ui, rows.iter().filter(|r| r.unavailable.is_none()).filter_map(|r| r.path.as_ref()));
         let mut clicked = None;
         egui::ScrollArea::vertical().id_salt(("stem-files", &self.active)).show(ui, |ui| {
             for (index, row) in rows.iter().enumerate() {
                 ui.push_id(index, |ui| {
-                    if row.draw(ui, self.cueing.as_ref(), &mut self.cue, busy) {
-                        clicked = Some(index);
-                    }
+                    let playing = row.path.is_some() && row.path == self.cueing;
+                    let tint = match index % 4 {
+                        0 => egui::Color32::from_rgb(118, 216, 199),
+                        1 => egui::Color32::from_rgb(148, 168, 255),
+                        2 => egui::Color32::from_rgb(238, 177, 117),
+                        _ => egui::Color32::from_rgb(202, 153, 246),
+                    };
+                    let fill = if playing { tint.gamma_multiply(0.16) } else { ui.visuals().faint_bg_color };
+                    egui::Frame::new()
+                        .inner_margin(6)
+                        .corner_radius(6)
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(
+                            1.,
+                            if playing { tint } else { ui.visuals().widgets.noninteractive.bg_stroke.color },
+                        ))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.;
+                            if row.draw(ui, self.cueing.as_ref(), &mut self.cue, busy) {
+                                clicked = Some(index);
+                            }
+                            let detail = if playing {
+                                egui::RichText::new(format!(
+                                    "Listening   {}  /  {}",
+                                    waves::clock(self.cue_seconds),
+                                    waves::clock(row.seconds)
+                                ))
+                                .color(tint)
+                            } else {
+                                egui::RichText::new(&row.detail)
+                            };
+                            ui.add(egui::Label::new(detail.small()).truncate()).on_hover_text(&row.detail);
+                            if row.unavailable.is_none() || self.take_preview {
+                                let path = row.path.as_deref();
+                                if let Some(offset) = self.waves.strip(
+                                    ui,
+                                    path,
+                                    row.seconds,
+                                    playing.then_some(self.cue_seconds),
+                                    tint,
+                                    self.take_preview,
+                                ) && !busy
+                                    && let Some(path) = path
+                                {
+                                    self.seek_from = offset;
+                                    self.cue = Some(Some(path.to_owned()));
+                                }
+                            }
+                        });
                 });
             }
         });
         if let Some(index) = clicked {
+            self.take_review = None;
             toggle(rows, index, self.active.full_mix);
         }
     }
