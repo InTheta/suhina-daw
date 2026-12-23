@@ -9,11 +9,26 @@ const VIEWS: [&str; 2] = ["arrangement", "mastering"];
 const BUFFERS: [u32; 3] = [128, 256, 512];
 
 fn execute(cmd: &mut Command, timeout: u64) -> R<u128> {
+    execute_until(cmd, timeout, None)
+}
+
+fn execute_until(cmd: &mut Command, timeout: u64, report: Option<&Path>) -> R<u128> {
+    let mut published: Option<Instant> = None;
     let start = Instant::now();
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
     loop {
         if let Some(status) = child.try_wait()? {
             return if status.success() { Ok(start.elapsed().as_millis()) } else { Err("Process failed".into()) };
+        }
+        // A hosted plug-in may dirty the throwaway copy when the editor closes.
+        // Never wait a whole measurement interval after a report has been delivered.
+        if published.is_none() && report.is_some_and(|path| path.is_file()) {
+            published = Some(Instant::now());
+        }
+        if published.is_some_and(|instant| instant.elapsed() >= Duration::from_secs(5)) {
+            child.kill()?;
+            child.wait()?;
+            return Err("Disposable editor did not exit after publishing".into());
         }
         if start.elapsed().as_secs() >= timeout {
             let _ = child.kill();
@@ -113,7 +128,7 @@ impl Run<'_> {
             .env("PRESSURE_BENCH_VIEW", self.view)
             .env("PRESSURE_BENCH_WARMUP", self.warmup.to_string())
             .env("PRESSURE_BENCH_SECONDS", self.seconds.to_string());
-        let outcome = execute(&mut cmd, self.warmup + self.seconds + 60);
+        let outcome = execute_until(&mut cmd, self.warmup + self.seconds + 60, Some(&output));
         if !output.is_file() {
             outcome?;
             return Err("No desktop report".into());
@@ -123,6 +138,8 @@ impl Run<'_> {
             if !stats.is_object() {
                 return Err(e);
             }
+            // Preserve the completed measurement separately from the exit failure.
+            stats["measurement_complete"] = stats["ok"].clone();
             stats["ok"] = json!(false);
             stats["exit_error"] = json!(e.to_string());
         }
@@ -161,7 +178,7 @@ pub(super) fn run() -> R<()> {
             "--cli" => cli = Some(PathBuf::from(value)),
             "--scenario" if SCENARIOS.contains(&value.as_str()) => scenario = Some(value),
             "--view" if VIEWS.contains(&value.as_str()) => view = Some(value),
-            "--buffer" if BUFFERS.contains(&value.parse()?) => buffer = Some(value.parse::<u32>()?),
+            "--buffer" if (64..=4096).contains(&value.parse::<u32>()?) => buffer = Some(value.parse::<u32>()?),
             _ => return Err("Unknown benchmark option or invalid selection".into()),
         }
     }
@@ -210,10 +227,8 @@ pub(super) fn run() -> R<()> {
             }
             record(&mut report, row)?;
         }
-        for frames in BUFFERS {
-            if buffer.is_some_and(|b| b != frames) {
-                continue;
-            }
+        let requested = buffer.as_ref().map_or(BUFFERS.as_slice(), std::slice::from_ref);
+        for &frames in requested {
             for screen in VIEWS {
                 if view.as_ref().is_some_and(|v| v != screen) {
                     continue;
