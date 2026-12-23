@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 mod agents;
 mod library;
+mod recover;
 mod rpc;
 use serde_json::{Value as V, json};
 use std::{
@@ -180,6 +181,7 @@ fn main() -> R<()> {
         return Ok(());
     }
     match env::args().nth(1).as_deref() {
+        Some("recover") => recover::run(),
         Some("sources") => rpc::serve(None),
         Some("session") => rpc::serve(Some(PathBuf::from(env::args_os().nth(2).ok_or("Missing scope")?))),
         Some("key") => {
@@ -208,7 +210,7 @@ fn main() -> R<()> {
             println!("{result}");
             Ok(())
         }
-        _ => Err("Use sources, session or key".into()),
+        _ => Err("Use recover, sources, session or key".into()),
     }
 }
 

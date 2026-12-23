@@ -150,6 +150,19 @@ pub fn scenes() -> Vec<Scene> {
             drive: Arc::new(drive),
         })
         .collect();
+    // Studio previews are opt-in. Keep the upstream theme scene inventory unchanged.
+    if std::env::var_os("PRESSURE_STUDIO").is_some() {
+        for page in ["Agents", "Generation", "Mastering"] {
+            for width in [480., 777., 1440.] {
+                scenes.push(Scene {
+                    name: format!("studio-{}-{width}", page.to_ascii_lowercase()),
+                    width,
+                    app: Arc::new(|| Ok(crate::demo_app())),
+                    drive: Arc::new(move |h| click(h, page)),
+                });
+            }
+        }
+    }
     scenes.extend(OWN.iter().map(|&(name, app, drive)| Scene {
         name: name.to_owned(),
         width: crate::SIZE.0,

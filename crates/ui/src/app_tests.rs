@@ -4801,6 +4801,40 @@ fn studio_workspaces_navigate_and_change_main() {
 }
 
 #[test]
+fn studio_workspace_headers_clear_transport_at_multiple_widths() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    for width in [480., 777., 1440.] {
+        let mut app = App::new();
+        app.engineer.studio_enabled = true;
+        app.set_session(Session::new(suhina_session::blank_project()), &[]);
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size((width, 900.))
+            .with_max_steps(40)
+            .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        crate::kit::theme::install(&h.ctx);
+        h.run();
+        for (page, header) in
+            [("Agents", "Agent connection"), ("Generation", "Suno library"), ("Mastering", "Signal chain")]
+        {
+            h.get_by_label(page).click();
+            h.run();
+            let tab = h.get_by_label(page).rect();
+            let heading = h.get_by_label(header).rect();
+            let targets = ["Play", "Stop", "Record into the arrangement", "Undo", "Main level: silent"]
+                .map(|name| h.get_by_label(name).rect());
+            for (i, r) in targets.iter().enumerate() {
+                assert!(
+                    r.left() >= 0. && r.right() <= width && r.top() >= tab.bottom() && r.bottom() <= heading.top(),
+                    "{page} {width}: tab {tab:?} targets {targets:?} heading {heading:?}"
+                );
+                assert!(targets[..i].iter().all(|other| !r.intersects(*other)), "{page} {width}: {targets:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn studio_tabs_fall_back_to_a_blank_project_when_there_are_no_tabs() {
     let mut app = App::new();
     app.engineer.studio_enabled = true;

@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Install a staged package at the existing endpoint. Never terminate stdio clients.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName="All")]
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Staging,
-    [switch]$CliOnly
+    [Parameter(ParameterSetName="CLI")][switch]$CliOnly,
+    [Parameter(ParameterSetName="Runtime")][switch]$RuntimeOnly
 )
 $ErrorActionPreference = 'Stop'
 $root = (Get-Item -LiteralPath $Package).FullName
 $stage = (Get-Item -LiteralPath $Staging).FullName
 if ($stage -eq $root) { throw 'Use a separate staging folder' }
 $names = @('suhina-cli.exe')
-if (!$CliOnly) {
+if ($RuntimeOnly) {
+    $names = @('pressure-runtime.exe')
+} elseif (!$CliOnly) {
     $names += @('pressure-runtime.exe','suhina-plugin-host.exe','suhina-lua-runner.exe','Pressure.exe')
     if (Get-Process -Name Pressure -ErrorAction SilentlyContinue | Where-Object Path -eq (Join-Path $root 'Pressure.exe')) {
         throw 'Save projects and exit the editor before a full update. Leave MCP clients running.'
