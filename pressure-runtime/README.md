@@ -46,7 +46,7 @@ A passing compatibility fixture does not imply forward compatibility for every d
 
 Keep the same installation folder. After saving and closing the editor, run
 `./pressure-runtime/update-windows.ps1 -Package <installed-folder> -Staging <new-package>`.
-For a CLI-only change add `-CliOnly` and point Staging to the CLI build directory.
+For a worker-only change use `-RuntimeOnly`. For a CLI-only change add `-CliOnly` and point Staging to the CLI build directory.
 Do not kill attached CLI or sources processes. They own Codex's stdio pipes. An existing
 process continues using its loaded code until its client reloads it. New connections use the new binaries.
 The update reports the directory containing the replaced binaries.
@@ -55,3 +55,12 @@ The attached CLI can advertise its tools before the editor opens. On a disconnec
 `command_run` with `project.list`, then check `project.info` and the intended path again.
 Never resubmit an interrupted edit without checking its effects. A terminated stdio
 process requires a client-side MCP reload. Restarting the editor cannot restore a closed pipe.
+
+## Pressure Studio transport recovery
+
+Use pressure_live and pressure first for music work. If either registration reports Transport closed, reconnect automatically in this chat through the installed Rust client, without launching another Codex session. Use the executable in StudioLab/Suhina/PressureStudioMain.
+
+- Run pressure-runtime.exe recover status to obtain a fresh project.list and project.info. Verify the active project path and ID before any command.
+- Run pressure-runtime.exe recover takes for local inventory. For other source tools use pressure-runtime.exe sources over MCP stdio.
+- Send one fresh JSON request on stdin to pressure-runtime.exe recover command, with the exact target object returned by status, the command id and a params object. Inspect the result. Stop on an identity mismatch or denied connection.
+- Never automatically repeat a write, generation or purchase after an interruption. Verify the outcome first. Respect editor approvals. Do not terminate client-owned MCP processes when updating builds.
