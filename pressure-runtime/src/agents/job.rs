@@ -1,3 +1,4 @@
+// Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Public progress and cancellation live outside the private MCP scope and journal.
 use super::*;

@@ -1,3 +1,4 @@
+// Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Run isolated desktop processes. Preserve raw measurements even when the driver falls back.
 use super::{Command, Duration, Path, PathBuf, R, Stdio, V, Write, env, fs, json};

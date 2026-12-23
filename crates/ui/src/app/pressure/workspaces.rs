@@ -1,3 +1,4 @@
+// Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Full Studio workspaces. All project edits use the session command surface.
 use super::*;

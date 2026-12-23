@@ -1,3 +1,4 @@
+// Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pressure mix review. See docs/spec/pressure.md.
 use crate::interaction::drop::{self, BrowserItem};

@@ -1,3 +1,4 @@
+// Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};

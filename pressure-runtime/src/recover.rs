@@ -1,3 +1,4 @@
+// Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A replacement MCP client when the host lost its stdio handle. No provider or new thread.
 use super::*;

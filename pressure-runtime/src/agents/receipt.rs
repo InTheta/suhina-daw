@@ -1,3 +1,4 @@
+// Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Compare the same fields the agent saw, keeping unrelated observations out of receipts.
 use super::*;

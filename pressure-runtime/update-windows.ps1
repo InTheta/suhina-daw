@@ -1,3 +1,4 @@
+# Copyright (C) 2026 The Suhina contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Install a staged package at the existing endpoint. Never terminate stdio clients.
 [CmdletBinding(DefaultParameterSetName="All")]

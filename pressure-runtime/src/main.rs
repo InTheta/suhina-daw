@@ -1,3 +1,4 @@
+// Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pressure desktop worker and stdio source server. Never runs on the audio thread.
 #![forbid(unsafe_code)]
