@@ -96,7 +96,7 @@ $worker = ".\pressure-runtime.exe"
 & $worker benchmark $desktop "$env:TEMP\baseline.jsonl" --fixture $projects --profile $plugins --cli .\suhina-cli.exe
 ```
 
-Set `$projects` to a trusted local folder with `Premaster.suhina`, `Pressure.suhina`, `Ozone11.suhina` and their referenced audio. The runner reads the 12 local stems in place, builds temporary projects and checks that their arrangements and mixer settings agree. Dry uses an empty Main. Prechain removes the final limiter from the native chain. Limiter and ozone append the native limiter and the installed Ozone 11 Maximizer respectively to the same EQ, Utility and Multiband chain. The hosted row requires the saved state to load and the running plug-in to process blocks during measurement.
+Set `$projects` to a trusted local folder with `Premaster.suhina`, `Pressure.suhina`, `Ozone11.suhina` and their referenced audio. The runner copies the 12 local stems next to each temporary project with relative paths, builds temporary projects and checks that their arrangements and mixer settings agree. Dry uses an empty Main. Prechain removes the final limiter from the native chain. Limiter and ozone append the native limiter and the installed Ozone 11 Maximizer respectively to the same EQ, Utility and Multiband chain. The hosted row requires the saved state to load and the running plug-in to process blocks during measurement.
 
 Set `$plugins` to the folder containing the scanned `plugin-catalog.json` if it differs from `%APPDATA%\Suhina`. Each desktop run uses `--new-instance`, its own temporary settings and temporary APPDATA with selected plug-in metadata. Third-party plug-ins may keep their own state. The report contains device names and may include local errors. Review it before sharing.
 
@@ -104,8 +104,8 @@ Omit `--fixture` for twelve deterministic stereo triangle-wave tracks at 48 kHz,
 
 - `--smoke` measures one dry Arrangement pass at 256 frames with a 1-second warm-up and 2 seconds of data. Add `--matrix` for one short pass per combination.
 - The full run requests 48 kHz and 128, 256 and 512 frames, each in Arrangement and Mastering, for four scenarios. Each of the 72 passes gets a 10-second warm-up and 60 seconds of data. Allow at least 84 minutes plus startup and optional exports.
-- Filter either mode with `--scenario dry|prechain|limiter|ozone`, `--view arrangement|mastering` and `--buffer 128|256|512`.
-- `--cli` adds a separate offline export per prepared scenario. Its wall time includes process startup, project loading, rendering and WAV output. A rendered WAV alone cannot verify plug-in participation or real-time performance.
+- Filter either mode with `--scenario dry|prechain|limiter|ozone`, `--view arrangement|mastering` and `--buffer 128|256|480|512`.
+- `--cli` adds a separate offline export per prepared scenario. Use it for local comparisons. The runner checks stereo sample rate, frame count and a finite nonzero sample peak before playback. A failed check disqualifies the scenario. Export wall time includes process startup, project loading, rendering and WAV output. Validation time is excluded. A rendered WAV alone cannot verify plug-in participation or real-time performance.
 
 ### Reading the JSONL report
 
@@ -113,7 +113,7 @@ Each line is flushed as a pass finishes. Check every status even when the runner
 
 | Field | Interpretation |
 | --- | --- |
-| `type`, `scenario`, `fixture` | Separate offline export rows (`wall_ms`) from playback rows (`pass`, `view`, `seconds`, `warmup_seconds`). |
+| `type`, `scenario`, `fixture` | Separate offline export rows (`wall_ms`, `frames`, `sample_peak`) from playback rows (`pass`, `view`, `seconds`, `warmup_seconds`). |
 | `status` | Playback is `measured`, `unsupported` for negotiated mismatches, fallback or missing synthetic hosted case, `unverified_plugin` for absent hosting evidence, or `failed`. Offline is `rendered` or `failed`. Check `error` and `stats.error`. |
 | `requested_buffer_frames`, `nominal_budget_ms` | At 48 kHz the requested budgets are 2.67, 5.33 and 10.67 ms. Compare with `stats.buffer_frames` (last actual driver callback), `stats.sample_rate` and `stats.block_frames` (engine block). |
 | `stats.callback_p95_us`, `callback_p99_us`, `callback_max_us` | Callback service times over the measured window. Percentiles use nearest-rank histogram upper bounds with microsecond rounding and up to 3.125% additional overestimate above 64 microseconds. Maximum rounds up to microseconds. |
