@@ -155,6 +155,37 @@ fn record(report: &mut fs::File, row: V) -> R<()> {
     Ok(())
 }
 
+fn audio(path: &Path, minimum_seconds: u64) -> R<(u32, f64)> {
+    let mut wav = hound::WavReader::open(path)?;
+    let spec = wav.spec();
+    let frames = wav.duration();
+    if spec.sample_rate != 48000 || spec.channels != 2 || u64::from(frames) < minimum_seconds * 48000 {
+        return Err("Empty, short or unexpected export format".into());
+    }
+    let mut peak = 0.0f64;
+    match spec.sample_format {
+        hound::SampleFormat::Float => {
+            for sample in wav.samples::<f32>() {
+                let value = f64::from(sample?);
+                if !value.is_finite() {
+                    return Err("Invalid sample".into());
+                }
+                peak = peak.max(value.abs());
+            }
+        }
+        hound::SampleFormat::Int => {
+            let scale = 2f64.powi(i32::from(spec.bits_per_sample) - 1);
+            for sample in wav.samples::<i32>() {
+                peak = peak.max(f64::from(sample?).abs() / scale);
+            }
+        }
+    }
+    if peak == 0. {
+        return Err("Silent export".into());
+    }
+    Ok((frames, peak))
+}
+
 pub(super) fn run() -> R<()> {
     let mut args = env::args().skip(2);
     let desktop = PathBuf::from(args.next().ok_or("Missing desktop executable")?);
@@ -204,7 +235,7 @@ pub(super) fn run() -> R<()> {
         if scenario.as_ref().is_some_and(|s| s != name) {
             continue;
         }
-        let project = fixture::prepare(root.path(), fixture.as_deref(), &synthetic, name);
+        let mut project = fixture::prepare(root.path(), fixture.as_deref(), &synthetic, name);
         if let (Some(exe), Ok(path)) = (&cli, &project) {
             let wav = root.path().join(format!("{name}.wav"));
             let result = execute(
@@ -218,13 +249,17 @@ pub(super) fn run() -> R<()> {
             );
             let mut row = json!({"type":"offline","scenario":name,"sample_rate":48000,"status":"failed",
                 "fixture":if fixture.is_some() {"local"} else {"synthetic"},"plugin_verified":null});
-            match result {
-                Ok(ms) if wav.metadata().is_ok_and(|m| m.len() > 44) => {
+            match result.and_then(|ms| audio(&wav, warmup + seconds).map(|(frames, peak)| (ms, frames, peak))) {
+                Ok((ms, frames, peak)) => {
+                    row["frames"] = json!(frames);
+                    row["sample_peak"] = json!(peak);
                     row["wall_ms"] = json!(ms);
                     row["status"] = json!("rendered");
                 }
-                Err(e) => row["error"] = json!(e.to_string()),
-                _ => row["error"] = json!("Empty export"),
+                Err(e) => {
+                    row["error"] = json!(e.to_string());
+                    project = Err("Offline audio validation failed".into());
+                }
             }
             record(&mut report, row)?;
         }
@@ -289,6 +324,39 @@ mod tests {
             assert_eq!(project["project"]["channels"][0]["devices"].as_array().unwrap().len(), count);
         }
         assert!(fixture::prepare(root.path(), None, &base, "ozone").is_err());
+    }
+
+    #[test]
+    fn relocated_stems_decode_and_empty_or_silent_exports_fail() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let base = fixture::synthetic(src.path(), 1).unwrap();
+        fs::write(src.path().join("Premaster.suhina"), base.to_string()).unwrap();
+        let session = fixture::prepare(dst.path(), Some(src.path()), &V::Null, "dry").unwrap();
+        let saved: V = serde_json::from_slice(&fs::read(session).unwrap()).unwrap();
+        for item in saved["project"]["contents"].as_array().unwrap() {
+            let name = Path::new(item["lanes"][0]["audio"]["file"].as_str().unwrap());
+            assert!(name.is_relative());
+            assert!(audio(&dst.path().join(name), 1).unwrap().1 > 0.);
+        }
+        let file = dst.path().join("silent.wav");
+        let mut writer = hound::WavWriter::create(
+            &file,
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 48000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )
+        .unwrap();
+        writer.flush().unwrap();
+        assert!(audio(&file, 1).is_err());
+        for _ in 0..96000 {
+            writer.write_sample(0f32).unwrap();
+        }
+        writer.finalize().unwrap();
+        assert!(audio(&file, 1).is_err());
     }
 
     #[test]

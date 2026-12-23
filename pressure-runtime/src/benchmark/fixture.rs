@@ -66,7 +66,7 @@ fn source(root: &Path, name: &str) -> R<V> {
     Ok(serde_json::from_slice(&fs::read(root.join(name))?)?)
 }
 
-fn local(root: &Path, scenario: &str) -> R<V> {
+fn local(root: &Path, scenario: &str, staged: &Path) -> R<V> {
     let mut dry = source(root, "Premaster.suhina")?;
     if !devices(&mut dry)?.is_empty() {
         return Err("Premaster must have an empty Main chain".into());
@@ -108,13 +108,24 @@ fn local(root: &Path, scenario: &str) -> R<V> {
     if contents.len() != 12 {
         return Err("Expected twelve stems".into());
     }
-    for item in contents {
+    for (index, item) in contents.iter_mut().enumerate() {
         let file = item.pointer_mut("/lanes/0/audio/file").ok_or("Missing audio")?;
         let path = root.join(file.as_str().ok_or("Invalid audio path")?);
         if !path.is_file() {
             return Err("Missing local stem".into());
         }
-        *file = json!(path);
+        // Suhina resolves project audio relative to the session. An absolute
+        // Windows path can silently open as a missing clip in a relocated file.
+        let ext = path
+            .extension()
+            .and_then(|v| v.to_str())
+            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .ok_or("Invalid stem extension")?;
+        let name = format!("{scenario}-stem-{index}.{ext}");
+        if fs::copy(&path, staged.join(&name))? == 0 {
+            return Err("Empty local stem".into());
+        }
+        *file = json!(name);
     }
     let mut next = dry["project"]["next_id"].as_u64().ok_or("Missing next id")?;
     for device in &mut chain {
@@ -128,7 +139,7 @@ fn local(root: &Path, scenario: &str) -> R<V> {
 
 pub(super) fn prepare(root: &Path, source: Option<&Path>, synthetic: &V, scenario: &str) -> R<PathBuf> {
     let project = if let Some(folder) = source {
-        local(folder, scenario)?
+        local(folder, scenario, root)?
     } else {
         let mut project = synthetic.clone();
         let count = match scenario {
