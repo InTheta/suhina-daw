@@ -129,6 +129,7 @@ pub(in crate::app) struct Studio {
     pub(in crate::app) notice: String,
     effects: Vec<(String, String)>,
     pub(super) filter: String,
+    library: takes::Library,
     takes: BTreeMap<Take, Vec<TakeFile>>,
     active: Take,
     jobs: jobs::Jobs,
@@ -187,6 +188,9 @@ impl Studio {
         }
     }
     fn submit(&mut self, ui: &Ui, payload: Value) {
+        self.submit_ctx(ui.ctx(), payload);
+    }
+    fn submit_ctx(&mut self, ctx: &egui::Context, payload: Value) {
         let (tx, rx) = channel();
         if std::thread::Builder::new()
             .name("studio-source".into())
@@ -197,7 +201,7 @@ impl Studio {
         {
             self.pending = Some(rx);
             self.status = "Working in the background...".into();
-            ui.ctx().request_repaint();
+            ctx.request_repaint();
         } else {
             self.status = "Could not start worker.".into();
         }

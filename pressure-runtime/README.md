@@ -186,3 +186,19 @@ one draft. Changing the prompt, provider or destination invalidates approval.
 Draft text and consent are transient. Submitted receipts live in
 `Music/Pressure/GenerationJobs`. After a tab change a worker may still finish
 in the library. No late callback can import into the newly selected project.
+
+## Browse and collect audio over MCP
+
+In Generation, call `studio.browse` with optional `query`, `kind` (all, stems,
+tracks) and `source` (all, Suno, Lyria, Local). The response includes filters,
+matching rows in `matches` and the full `takes` inventory. Pass a matching take
+ID to `studio.take`. Empty browse parameters reset all filters.
+
+Use `studio.collect` with `kind` (stems or tracks), an optional collection
+`name` and `paths` containing 1–64 absolute WAV or MP3 paths under the editor's
+approved read roots. The native picker also lets the user choose external
+files. Poll `studio.state` until pending is false. Check status and the active
+take before auditioning. Reconcile interrupted copies by browsing first.
+Studio rejects a duplicate collection name or duplicate filenames in a batch.
+The library holds up to 2048 visible entries. A collection contains copies of
+the original audio, so reserve enough disk space for them.

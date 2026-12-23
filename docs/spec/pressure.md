@@ -228,3 +228,16 @@ on `clip.addFiles` rejects skipped inputs for Studio. Omit it for stock behavior
 
 Approved attached MCP clients can operate the same picker. See the
 [Studio command sequence](../../pressure-runtime/README.md#studio-command-sequence).
+
+## Browse and organize local audio
+
+In Generation, open Audio library. Choose **Load stems…** for one set of parts or
+**Load tracks…** to keep songs separate. Select WAV or MP3 files in the system
+picker. Review the filenames, edit the collection name and choose **Save to
+library**. Studio copies verified audio into Music/Pressure/Local. The originals
+stay where they are. Use a new name for each collection.
+
+Search a collection or filename, then filter by Stems or Full tracks and by
+Suno, Lyria or Local. Reset clears the filters. Click a row to see the
+waveforms. Select up to 16 stems or one track and use Add to arrangement.
+Loading files into the library never imports them into the current project.

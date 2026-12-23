@@ -5,7 +5,9 @@
 //! importer rechecks the exact file version before adding any tracks.
 use super::*;
 
+mod browser;
 mod remote;
+pub(super) use browser::Library;
 
 const MAX_STEMS: usize = 16;
 
@@ -174,9 +176,12 @@ impl Studio {
     pub(in crate::app) fn set_destination(&mut self, target: Option<(u32, u64)>, name: &str) {
         if self.destination != target || self.destination_name != name {
             self.jobs = Default::default();
+            self.library = Default::default();
             self.prompt.clear();
             self.confirmed = false;
-            self.pending = None;
+            if self.pending.take().is_some() {
+                self.loaded = false;
+            }
             self.status.clear();
             self.take_review = None;
             self.stop_cue();
@@ -203,6 +208,9 @@ impl Studio {
         self.stop_cue();
         self.waves = waves::Waves::default();
         self.take_review = None;
+        if select.is_some() {
+            self.library = Default::default();
+        }
         self.takes.clear();
         let mut seen = std::collections::HashSet::new();
         for (take, file) in rows.iter().take(2048).filter_map(TakeFile::read) {
@@ -278,37 +286,8 @@ impl Studio {
     }
 
     pub(in crate::app::pressure) fn stems(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Local takes");
-            if Action::Refresh.draw(ui, self.pending.is_none()).on_disabled_hover_text("Request in progress").clicked()
-                || (!self.loaded && self.pending.is_none())
-            {
-                self.stop_cue();
-                self.take_review = None;
-                self.waves = waves::Waves::default();
-                self.takes.clear();
-                self.loaded = true;
-                self.submit(ui, json!({"op":"studio_files"}));
-            }
-        });
-        ui.small(&self.status);
-        if !self.notice.is_empty() {
-            ui.label(&self.notice);
-        }
-        let mut chosen = None;
-        egui::ScrollArea::vertical().id_salt("take-list").max_height(132.).show(ui, |ui| {
-            for (take, files) in &self.takes {
-                let kind = if take.full_mix { "Full mixes" } else { "Stems" };
-                let label = format!("{kind} ({}) · {}", files.len(), take.name);
-                let response = choice(ui, &label, self.active == *take).on_hover_text(&label);
-                show_focus(ui, &response);
-                if response.clicked() {
-                    chosen = Some(take.clone());
-                }
-            }
-        });
-        if let Some(take) = chosen {
-            self.select_take(take);
+        if !self.browse_audio(ui) {
+            return;
         }
         ui.separator();
         let Some(rows) = self.takes.get_mut(&self.active) else { return };
@@ -438,13 +417,13 @@ mod tests {
         kittest::{NodeT, Queryable},
     };
 
-    fn audio(take: &str, file: &str, full_mix: bool) -> Value {
+    pub(super) fn audio(take: &str, file: &str, full_mix: bool) -> Value {
         json!({"take":take,"path":std::env::temp_dir().join(file),"full_mix":full_mix,
             "source":"Suno","codec":"WAV","duration_seconds":188.5,"sample_rate":48000,
             "bytes":4567,"modified_secs":91,"modified_nanos":500,"missing":false})
     }
 
-    fn staged(files: Vec<Value>) -> Studio {
+    pub(super) fn staged(files: Vec<Value>) -> Studio {
         let mut s = Studio::default();
         s.set_destination(Some((7, 80)), "Studio project");
         s.receive(&json!({"ok":true,"files":files}));
@@ -506,6 +485,30 @@ mod tests {
         assert_eq!(versions, &[(4567, SystemTime::UNIX_EPOCH + Duration::new(91, 500))]);
         assert!(h.state().takes[&h.state().active].iter().all(|r| !r.selected));
         assert!(h.state().add.is_none());
+    }
+
+    #[test]
+    fn local_picker_and_track_filters_are_reachable_in_a_narrow_panel() {
+        let studio = staged(vec![audio("A", "kick.wav", false), audio("B", "song.wav", true)]);
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(260., 700.))
+            .build_ui_state(|ui, s: &mut Studio| s.stems(ui), studio);
+        h.run();
+        h.get_by_label("Load stems…").click();
+        h.run();
+        assert_eq!(h.state_mut().library.picker.take(), Some(true));
+        h.get_by_label("Load tracks…").click();
+        h.run();
+        assert_eq!(h.state_mut().library.picker.take(), Some(false));
+        h.get_by_label("Full tracks").click();
+        h.run();
+        assert!(h.query_by_label("Play kick.wav").is_none());
+        h.get_by_label("Suno · Track   B").click();
+        h.run();
+        assert!(h.state().active.full_mix);
+        assert!(h.state().take_import.is_none());
+        assert!(h.get_by_label("Play song.wav").rect().right() <= 260.);
     }
 
     #[test]
