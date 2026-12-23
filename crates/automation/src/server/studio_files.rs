@@ -21,6 +21,26 @@ pub(super) fn commands() -> Vec<Value> {
     })).collect()
 }
 
+// Agent-opened sessions do not inherit desktop-wide disk access. Resolve only
+// referenced audio under the same three local roots as the Studio take picker.
+fn studio_library(home: &Path) -> suhina_media::Trusted {
+    let mut library = suhina_media::Trusted::default();
+    if !suhina_media::on_local_disk(home) {
+        return library;
+    }
+    let Ok(base) = home.canonicalize() else { return library };
+    for kind in ["Suno", "Lyria", "Local"] {
+        let relative = Path::new("Music").join("Pressure").join(kind);
+        let folder = home.join(&relative);
+        if let Ok(real) = folder.canonicalize()
+            && real == base.join(relative)
+        {
+            library.folders.extend([folder, real]);
+        }
+    }
+    library
+}
+
 pub(super) fn run(
     projects: &mut Projects,
     project: Option<ProjectId>,
@@ -70,8 +90,22 @@ pub(super) fn run(
             let folder = path.parent().ok_or("Missing project folder")?;
             let mut folders: Vec<_> = projects.file_library_mut().folders().into_iter().map(|f| f.path).collect();
             folders.push(folder.to_path_buf());
-            let trusted = suhina_media::Trusted { folders, ..Default::default() };
+            let mut trusted = suhina_media::Trusted { folders, ..Default::default() };
             let (mut session, mut warnings) = suhina_session::Session::open_with_base(&path, projects.library_base())?;
+            if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+                let library = studio_library(Path::new(&home));
+                for missing in suhina_media::missing_audio_trusted(session.project(), folder, &trusted) {
+                    if let Some(audio) =
+                        suhina_media::locate(&missing.file, missing.last_path.to_str(), folder, &library)
+                        && audio
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("mp3"))
+                    {
+                        trusted.files.insert(audio);
+                    }
+                }
+            }
             session.set_trusted(trusted);
             let decoded = suhina_media::decode_project_audio_found(session.project(), folder, session.trusted());
             warnings.extend(decoded.warnings);
@@ -112,6 +146,23 @@ mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
     use suhina_session::{Session, blank_project};
+
+    #[test]
+    fn studio_audio_resolves_from_a_saved_relative_reference_without_granting_other_music() {
+        let root = std::env::temp_dir().join(format!("studio-library-{}", std::process::id()));
+        let folder = root.join("Projects");
+        let cache = root.join("Music/Pressure/Suno");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("bass.wav"), []).unwrap();
+        fs::write(root.join("Music/other.wav"), []).unwrap();
+        let library = studio_library(&root);
+        let dir = folder.canonicalize().unwrap();
+        assert!(suhina_media::locate("../Music/Pressure/Suno/bass.wav", None, &dir, &library).is_some());
+        assert!(suhina_media::locate("../Music/other.wav", None, &dir, &library).is_none());
+        assert!(!library.local);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn fixture(name: &str) -> (Projects, ProjectId, PathBuf) {
         let root = std::env::temp_dir().join(format!("suhina-studio-tabs-{name}-{}", std::process::id()));

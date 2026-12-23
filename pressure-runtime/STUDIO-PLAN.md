@@ -18,7 +18,9 @@ Preserve the installed folder and open stdio processes during updates. When a cl
 
 ## 3. Generation and agent workflows
 
-Next, show the destination tab, selected stem count, duration, codec and skipped files before import. Add a listen button with independent preview stop. Cancel in-flight requests on project close and ignore stale results. Preserve take grouping and don't layer a full mix with its stems by default. Any generation or paid split still requires a deliberate user action.
+Generation shows the destination, selected count, duration and source codec. Waveform seeking and preview stop use the independent cue voice. Reviewed imports keep full mixes separate. The [attached MCP workflow](README.md#studio-command-sequence) covers opening and closing saved tabs, workspace changes, refreshing takes, audition and import.
+
+For every new editor action, provide a discoverable MCP command, an observable result and a test that runs without desktop input. Reuse the editor implementation. Verify target identity before writes, ignore stale responses and keep consent outside agent control. Next, expose generation job status, cancellation and recovery by job ID. Reconcile uncertain outcomes before any retry. Each paid generation or split requires deliberate approval.
 
 Give each agent request a visible progress state, cancel action and receipt with changed track names, previous values and verified results. Preserve receipts per project across view changes. Test Codex and Claude with identical scoped tasks on a disposable copy. Verify no unintended mixer, transport or device changes.
 
