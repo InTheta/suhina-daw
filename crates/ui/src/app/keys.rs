@@ -24,6 +24,7 @@ impl App {
         let session_view = self.shown == View::Session && !self.sample_map.view.large;
         // A clicked slot or button keeps the focus; only a text field takes the keys away.
         let focused = session_view
+            && !self.engineer.studio_keyboard(ui.ctx())
             && !dialog
             && !(self.settings_open && !self.page.window)
             && !ui.ctx().text_edit_focused()
@@ -132,8 +133,32 @@ impl App {
         {
             // The Configure dialog leaves the computer keyboard's held notes no release event to
             // read; end them here instead of letting them sound on.
-            if self.plugin_configure.is_some() {
+            if self.plugin_configure.is_some() || self.engineer.full() {
                 self.release_typing_keys();
+            }
+            return;
+        }
+        // Full Studio pages own Tab, arrows and page keys. Never edit an invisible
+        // Arrangement selection or play notes while moving around their controls.
+        if self.engineer.full() {
+            self.release_typing_keys();
+            let pressed = ui.input_mut(|input| {
+                self.keymap.pressed(input, |id| {
+                    id.starts_with("file.")
+                        || id.starts_with("transport.")
+                        || matches!(
+                            id,
+                            "edit.undo"
+                                | "edit.redo"
+                                | "settings.open"
+                                | "view.zoomIn"
+                                | "view.zoomOut"
+                                | "view.zoomReset"
+                        )
+                })
+            });
+            for action in pressed {
+                self.do_action(&action, actions);
             }
             return;
         }

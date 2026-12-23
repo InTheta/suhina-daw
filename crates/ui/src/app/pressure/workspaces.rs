@@ -8,6 +8,7 @@ use crate::kit::{
 };
 use suhina_engine::model::TrackId;
 
+mod preview;
 mod tasks;
 use tasks::{Receipt, Task};
 type Target = (u32, u64);
@@ -23,6 +24,8 @@ enum View {
 
 #[derive(Default)]
 pub(super) struct Workspace {
+    pub(super) preview_peak: Option<f32>,
+    tab_ids: [Option<egui::Id>; 4],
     view: View,
     goal: String,
     access: bool,
@@ -68,7 +71,9 @@ impl Workspace {
     fn connection_panel(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>) {
         let title = s.source().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("Unsaved project");
         ui.label(format!("Tab {} · {title}", id.unwrap_or_default()));
-        if !self.access {
+        if self.preview_peak.is_some() {
+            ui.small("Demo session · No live agent access");
+        } else if !self.access {
             ui.small("Editor access off · Enable AI agents in Settings");
         } else if self.pending_connections > 0 {
             ui.small("Waiting for connection approval in the editor");
@@ -77,6 +82,11 @@ impl Workspace {
         }
         if button_if(ui, "Check local MCP", self.access && self.probe.is_none() && self.task.is_none() && id.is_some())
             .on_hover_text("Read this tab and local takes once. No provider call or edits.")
+            .on_disabled_hover_text(if !self.access {
+                "Enable AI agents in Settings to check this project"
+            } else {
+                "Wait for the current check or task to finish"
+            })
             .clicked()
             && let Ok(info) = s.execute("project.info", &json!({}))
         {
@@ -133,15 +143,25 @@ impl Workspace {
         if check_box(ui, "Allow this task", self.consent).clicked() {
             self.consent = !self.consent;
         }
-        let can = ready
-            && self.access
-            && self.probe.is_none()
-            && self.consent
-            && self.task.is_none()
-            && !self.goal.trim().is_empty()
-            && id.is_some()
-            && !s.comparing_mix();
-        if button_if(ui, &format!("Run with {name}"), can).clicked() {
+        let reason = if self.task.is_some() || self.probe.is_some() {
+            Some("Wait for the current check or task to finish")
+        } else if !self.access {
+            Some("Enable AI agents in Settings")
+        } else if !ready {
+            Some("Connect the selected provider first")
+        } else if id.is_none() || s.comparing_mix() {
+            Some("Return to the current project before editing")
+        } else if self.goal.trim().is_empty() {
+            Some("Describe an edit to this project")
+        } else if !self.consent {
+            Some("Select Allow this task to authorize this request")
+        } else {
+            None
+        };
+        let run = button_if(ui, &format!("Run with {name}"), reason.is_none())
+            .on_disabled_hover_text(reason.unwrap_or_default());
+        show_focus(ui, &run);
+        if run.clicked() {
             self.consent = false;
             if let Some(tab) = id {
                 match self.start_task(s, tab, name) {
@@ -227,11 +247,25 @@ fn workspace_columns(width: f32) -> usize {
 
 fn workspace_sections(ui: &mut Ui, view: View, mut draw: impl FnMut(&mut Ui, usize)) {
     let height = ui.available_height().max(320.);
+    // Scrollbar visibility can change between frames. Base the breakpoints on the viewport.
+    let columns = workspace_columns(ui.available_width());
     let layout = egui::Layout::top_down(egui::Align::Min);
     ui.with_layout(layout, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
         egui::ScrollArea::vertical().id_salt(("studio-page", view)).auto_shrink([false, false]).show(ui, |ui| {
-            let columns = workspace_columns(ui.available_width());
+            if !ui.ctx().text_edit_focused() {
+                let pages = ui.input_mut(|i| {
+                    i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::PageDown) as f32
+                        - i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::PageUp) as f32
+                });
+                if pages != 0. {
+                    let clip = ui.clip_rect();
+                    ui.scroll_to_rect(
+                        clip.translate(egui::vec2(0., pages * clip.height() * 0.85)),
+                        Some(egui::Align::Min),
+                    );
+                }
+            }
             for first in (0..3).step_by(columns) {
                 if first > 0 {
                     ui.separator();
@@ -252,6 +286,13 @@ fn workspace_sections(ui: &mut Ui, view: View, mut draw: impl FnMut(&mut Ui, usi
                     // Only oversized single controls (e.g. a long file name) need local horizontal scrolling.
                     egui::ScrollArea::horizontal().auto_shrink([false, true]).show(&mut child, |ui| {
                         draw(ui, section);
+                        if let Some(id) = ui.memory(|m| m.focused())
+                            && let Some(response) = ui.ctx().read_response(id)
+                            && response.gained_focus()
+                            && ui.min_rect().contains(response.rect.center())
+                        {
+                            ui.scroll_to_rect(response.rect, None);
+                        }
                     });
                     used = used.max(child.min_rect().height());
                 }
@@ -261,7 +302,80 @@ fn workspace_sections(ui: &mut Ui, view: View, mut draw: impl FnMut(&mut Ui, usi
     });
 }
 
+const TABS: [(View, &str); 4] = [
+    (View::Arrangement, "Arrangement"),
+    (View::Generation, "Generation"),
+    (View::Agents, "Agents"),
+    (View::Mastering, "Mastering"),
+];
+
+use super::studio::show_focus;
+
+impl crate::app::App {
+    pub(in crate::app) fn studio_navigation(&mut self, ui: &mut Ui, project: &str, timing: &str) {
+        self.engineer.navigation(ui, project, timing);
+        if !self.engineer.full() || self.projects.len() < 2 || self.dialog_holds_actions() {
+            return;
+        }
+        // The normal project bar is inside the Arrangement layout. Reuse its switch command
+        // and Ctrl+Tab chooser here, without adding a second close/unsaved-changes path.
+        if !ui.ctx().text_edit_focused() {
+            let direction = ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Tab) {
+                    Some("project.previous")
+                } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Tab) {
+                    Some("project.next")
+                } else {
+                    None
+                }
+            });
+            if let Some(action) = direction {
+                self.do_action(action, &mut Vec::new());
+            }
+        }
+        let mut selected = None;
+        egui::Panel::top("studio-projects").exact_size(34.).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
+            egui::ScrollArea::horizontal().id_salt("studio-project-scroll").show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    for id in self.projects.ids() {
+                        let name = self.projects.name(id).unwrap_or("Untitled");
+                        let active = Some(id) == self.projects.active();
+                        let label = format!("Tab {} · {name}", id.0);
+                        let response =
+                            choice_word(ui, &label, &label, active).on_hover_text("Switch project (Ctrl+Tab)");
+                        show_focus(ui, &response);
+                        if response.clicked() && !active {
+                            selected = Some(id);
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(id) = selected {
+            self.run(&crate::kit::widgets::Action::new("project.switch", json!({"project":id.0})));
+            self.engineer.check_task_target(self.studio_target(), self.settings.agents);
+        }
+    }
+}
+
 impl Engineer {
+    pub(in crate::app) fn studio_keyboard(&self, ctx: &Context) -> bool {
+        self.studio_enabled
+            && (self.full() || ctx.memory(|m| m.focused()).is_some_and(|id| self.workspace.tab_ids.contains(&Some(id))))
+    }
+
+    fn open_workspace(&mut self, ctx: &Context, page: View) {
+        if visible(ctx) {
+            toggle(ctx);
+        }
+        self.workspace.view = page;
+        self.workspace.consent = false;
+        if page == View::Mastering {
+            self.studio.refresh_plugins = true;
+            self.studio.filter.clear();
+        }
+    }
     pub(in crate::app) fn connection_state(&mut self, enabled: bool, pending: usize, clients: usize) {
         let w = &mut self.workspace;
         w.access = enabled;
@@ -300,49 +414,87 @@ impl Engineer {
         if !self.studio_enabled {
             return;
         }
-        egui::Panel::top("studio-nav").exact_size(34.).show(ui, |ui| {
+        let task_row = self.workspace.task.is_some() && ui.available_width() < 810.;
+        egui::Panel::top("studio-nav").exact_size(if task_row { 64. } else { 34. }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
             egui::ScrollArea::horizontal().id_salt("studio-tabs").show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    if ui.available_width() >= 560. {
-                        ui.strong("Pressure Studio");
-                        ui.separator();
-                    }
-                    for (page, title) in [
-                        (View::Arrangement, "Arrangement"),
-                        (View::Generation, "Generation"),
-                        (View::Agents, "Agents"),
-                        (View::Mastering, "Mastering"),
-                    ] {
-                        if choice_word(ui, title, title, self.workspace.view == page).clicked() {
-                            if visible(ui.ctx()) {
-                                toggle(ui.ctx());
-                            }
-                            self.workspace.view = page;
-                            self.workspace.consent = false;
-                            if page == View::Mastering {
-                                self.studio.refresh_plugins = true;
-                                self.studio.filter.clear();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 26.),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if ui.available_width() >= 560. {
+                            ui.strong("Pressure Studio");
+                            ui.separator();
+                        }
+                        let mut focus = None;
+                        if !ui.ctx().text_edit_focused() {
+                            let current = ui
+                                .memory(|m| m.focused())
+                                .and_then(|id| self.workspace.tab_ids.iter().position(|entry| *entry == Some(id)));
+                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F6)) {
+                                focus = Some(self.workspace.view);
+                            } else if let Some(index) = current {
+                                let (left, right) = ui.input_mut(|i| {
+                                    (
+                                        i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                                        i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+                                    )
+                                });
+                                if left != 0 || right != 0 {
+                                    let next =
+                                        (index + TABS.len() + right % TABS.len() - left % TABS.len()) % TABS.len();
+                                    if let Some(&(page, _)) = TABS.get(next) {
+                                        focus = Some(page);
+                                        self.open_workspace(ui.ctx(), page);
+                                    }
+                                }
                             }
                         }
-                    }
-                    self.workspace.task_button(ui);
-                    if ui.available_width() > 180. {
-                        ui.separator();
-                        ui.small(timing);
-                        let rect = ui.available_rect_before_wrap();
-                        crate::kit::widgets::text_in(
-                            ui.painter(),
-                            rect,
-                            egui::Align2::LEFT_CENTER,
-                            project,
-                            crate::kit::theme::ui_font(crate::kit::theme::TEXT),
-                            ui.visuals().strong_text_color(),
-                        );
-                        ui.allocate_rect(rect, egui::Sense::hover()).on_hover_text(project);
-                    }
-                });
-            })
+                        for (index, (page, title)) in TABS.into_iter().enumerate() {
+                            let response = choice_word(ui, title, title, self.workspace.view == page)
+                                .on_hover_text("F6 focuses workspaces. Left and Right switch views.");
+                            if let Some(id) = self.workspace.tab_ids.get_mut(index) {
+                                *id = Some(response.id);
+                            }
+                            if focus == Some(page) {
+                                response.request_focus();
+                            }
+                            if response.has_focus() {
+                                ui.memory_mut(|m| {
+                                    m.set_focus_lock_filter(
+                                        response.id,
+                                        egui::EventFilter { horizontal_arrows: true, ..Default::default() },
+                                    )
+                                });
+                            }
+                            show_focus(ui, &response);
+                            if response.clicked() {
+                                self.open_workspace(ui.ctx(), page);
+                            }
+                        }
+                        if !task_row {
+                            self.workspace.task_button(ui);
+                        }
+                        if ui.available_width() > 180. {
+                            ui.separator();
+                            ui.small(timing);
+                            let rect = ui.available_rect_before_wrap();
+                            crate::kit::widgets::text_in(
+                                ui.painter(),
+                                rect,
+                                egui::Align2::LEFT_CENTER,
+                                project,
+                                crate::kit::theme::ui_font(crate::kit::theme::TEXT),
+                                ui.visuals().strong_text_color(),
+                            );
+                            ui.allocate_rect(rect, egui::Sense::hover()).on_hover_text(project);
+                        }
+                    },
+                );
+            });
+            if task_row {
+                ui.horizontal(|ui| self.workspace.task_button(ui));
+            }
         });
     }
     pub(super) fn full_page(
@@ -440,6 +592,124 @@ impl Engineer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn panes_reflow_without_overlap_on_both_sides_of_each_breakpoint() {
+        for (width, expected) in [
+            (310., 1),
+            (480., 1),
+            (739., 1),
+            (740., 2),
+            (741., 2),
+            (777., 2),
+            (1109., 2),
+            (1110., 3),
+            (1111., 3),
+            (1440., 3),
+        ] {
+            let mut h =
+                Harness::builder().allow_missing_glyphs().with_size(egui::vec2(width + 32., 440.)).build_ui_state(
+                    move |ui, rects: &mut Vec<egui::Rect>| {
+                        ui.set_width(width);
+                        rects.clear();
+                        workspace_sections(ui, View::Agents, |ui, _| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(egui::vec2(ui.available_width(), 100.), egui::Sense::hover());
+                            rects.push(rect);
+                        });
+                    },
+                    Vec::new(),
+                );
+            h.run();
+            let rects = h.state();
+            assert_eq!(rects.len(), 3);
+            let top = rects.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
+            assert_eq!(rects.iter().filter(|r| (r.top() - top).abs() < 1.).count(), expected, "{width}: {rects:?}");
+            for (index, rect) in rects.iter().enumerate() {
+                assert!(rect.is_positive() && rect.width() <= width + 1.);
+                assert!(rects.iter().take(index).all(|other| !rect.intersects(*other)), "{width}: {rects:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_keys_wrap_and_leave_text_editing_alone() {
+        let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(480., 230.)).build_ui_state(
+            |ui, engineer: &mut Engineer| {
+                engineer.navigation(ui, "Long name", "120 BPM");
+                let edit = text_input(ui, egui::TextEdit::singleline(&mut engineer.workspace.goal).hint_text("Draft"));
+                edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Draft"));
+            },
+            Engineer { studio_enabled: true, ..Default::default() },
+        );
+        h.run();
+        h.key_press(egui::Key::F6);
+        h.run();
+        h.key_press(egui::Key::ArrowLeft);
+        h.run();
+        assert_eq!(h.state().workspace.view, View::Mastering);
+        h.key_press(egui::Key::ArrowRight);
+        h.run();
+        assert_eq!(h.state().workspace.view, View::Arrangement);
+        h.get_by_label("Agents").focus();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().workspace.view, View::Agents);
+        h.get_by_label("Draft").focus();
+        h.run();
+        h.key_press(egui::Key::F6);
+        h.run();
+        h.key_press(egui::Key::ArrowRight);
+        h.run();
+        assert_eq!(h.state().workspace.view, View::Agents);
+    }
+
+    #[test]
+    fn switch_projects_without_leaving_the_current_workspace() {
+        use crate::app::{App, OpenAs};
+        let mut app = App::new();
+        let first = app.open_project(Session::new(suhina_session::blank_project()), &[], OpenAs::NewTab).unwrap();
+        let second = app.open_project(Session::new(suhina_session::blank_project()), &[], OpenAs::NewTab).unwrap();
+        assert_eq!(app.projects.active(), Some(second));
+        let label = format!("Tab {} · {}", first.0, app.projects.name(first).unwrap());
+        app.engineer.studio_enabled = true;
+        app.engineer.workspace.view = View::Agents;
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(480., 230.))
+            .build_ui_state(|ui, app: &mut App| app.studio_navigation(ui, "Test", "120 BPM"), app);
+        h.run();
+        h.get_by_label(&label).click();
+        h.run();
+        assert_eq!(h.state().projects.active(), Some(first));
+        assert_eq!(h.state().engineer.workspace.view, View::Agents);
+    }
+
+    #[test]
+    fn page_keys_reach_lower_workspace_rows() {
+        let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(480., 300.)).build_ui_state(
+            |ui, top: &mut f32| {
+                workspace_sections(ui, View::Generation, |ui, section| {
+                    if section == 0 {
+                        *top = ui.available_rect_before_wrap().top();
+                    }
+                    ui.allocate_space(egui::vec2(100., 280.));
+                });
+            },
+            0.,
+        );
+        h.run();
+        let initial = *h.state();
+        h.key_press(egui::Key::PageDown);
+        h.run();
+        assert!(*h.state() < initial);
+        let lower = *h.state();
+        h.key_press(egui::Key::PageUp);
+        h.run();
+        assert!(*h.state() > lower);
+    }
 
     #[test]
     fn studio_task_requires_active_project_and_fresh_single_use_grant() {

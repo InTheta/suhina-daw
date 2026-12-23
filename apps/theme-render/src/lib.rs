@@ -309,10 +309,50 @@ pub fn render_all(
     pointer: Option<&scenes::Pointer>,
     outline: bool,
 ) -> Result<Rendered, String> {
+    let jobs = scenes::select(only, pointer).into_iter().map(|scene| (scene, scale));
+    render_jobs(subject, backdrop, out, jobs, outline, false)
+}
+
+fn studio_jobs(scale: Option<f32>) -> Vec<(scenes::Scene, f32)> {
+    let mut jobs = Vec::new();
+    let fixtures = scenes::studio();
+    let scales: &[f32] = match &scale {
+        Some(single) => std::slice::from_ref(single),
+        None => &[0.9, 1.0, 1.25, 1.5],
+    };
+    for &scale in scales {
+        for mut scene in fixtures.iter().cloned() {
+            scene.name.push_str(&format!("@{scale}x"));
+            jobs.push((scene, scale));
+        }
+    }
+    jobs
+}
+
+/// Capture every synthetic Studio scene on one shared GPU, either at one scale or all four.
+/// Skip oversized cases with an explicit failure to avoid labeling a smaller capture as evidence.
+pub fn render_studio_matrix(
+    subject: &Subject,
+    backdrop: &image::RgbaImage,
+    out: &Path,
+    scale: Option<f32>,
+    outline: bool,
+) -> Result<Rendered, String> {
+    render_jobs(subject, backdrop, out, studio_jobs(scale), outline, true)
+}
+
+fn render_jobs(
+    subject: &Subject,
+    backdrop: &image::RgbaImage,
+    out: &Path,
+    jobs: impl IntoIterator<Item = (scenes::Scene, f32)>,
+    outline: bool,
+    exact_scale: bool,
+) -> Result<Rendered, String> {
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let gpu = Gpu::new()?;
     let mut done = Rendered::default();
-    for scene in scenes::select(only, pointer) {
+    for (scene, scale) in jobs {
         let app = match (scene.app)() {
             Ok(app) => app,
             Err(e) => {
@@ -322,6 +362,10 @@ pub fn render_all(
         };
         // The window's pixels must fit the GPU's textures.
         let fits = (gpu.max_side() as f32 - 1.0) / scene.width.max(SIZE.1);
+        if exact_scale && scale > fits {
+            done.failed.push(format!("{}: exceeds {} pixel GPU limit", scene.name, gpu.max_side()));
+            continue;
+        }
         let scale = if scale > fits {
             done.clamped.push(format!("{}: {fits:.2}", scene.name));
             fits
@@ -343,6 +387,14 @@ pub fn render_all(
                 continue;
             }
         };
+        if exact_scale {
+            let expected = ((scene.width * scale).round() as u32, (SIZE.1 * scale).round() as u32);
+            let actual = shot.pixels.dimensions();
+            if actual != expected {
+                done.failed.push(format!("{}: expected {expected:?} pixels, got {actual:?}", scene.name));
+                continue;
+            }
+        }
         let raw = composite::unpremultiply(&shot.pixels);
         let over = composite::over_backdrop(&shot, backdrop, scale);
         // The elements of the frame just drawn: rendering runs no frame of its own.
@@ -361,4 +413,23 @@ pub fn render_all(
         }
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod studio_tests {
+    use super::*;
+
+    #[test]
+    fn studio_matrix_has_distinct_outputs_and_is_opt_in() {
+        let jobs = studio_jobs(None);
+        let names: std::collections::HashSet<_> = jobs.iter().map(|(s, _)| s.name.as_str()).collect();
+        assert_eq!(jobs.len(), 48);
+        assert_eq!(names.len(), jobs.len());
+        assert!(names.contains("studio-agents-error-777@1.25x"));
+        assert!(names.contains("studio-generation-480@0.9x"));
+        assert!(names.contains("studio-mastering-1440@1.5x"));
+        assert_eq!(studio_jobs(Some(1.0)).len(), 12);
+        assert!(scenes::select(None, None).iter().all(|s| !s.name.starts_with("studio-")));
+        assert_eq!(scenes::find("studio-agents-busy-777").map(|s| s.width), Some(777.));
+    }
 }

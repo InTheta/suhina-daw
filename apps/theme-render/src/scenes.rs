@@ -150,19 +150,6 @@ pub fn scenes() -> Vec<Scene> {
             drive: Arc::new(drive),
         })
         .collect();
-    // Studio previews are opt-in. Keep the upstream theme scene inventory unchanged.
-    if std::env::var_os("PRESSURE_STUDIO").is_some() {
-        for page in ["Agents", "Generation", "Mastering"] {
-            for width in [480., 777., 1440.] {
-                scenes.push(Scene {
-                    name: format!("studio-{}-{width}", page.to_ascii_lowercase()),
-                    width,
-                    app: Arc::new(|| Ok(crate::demo_app())),
-                    drive: Arc::new(move |h| click(h, page)),
-                });
-            }
-        }
-    }
     scenes.extend(OWN.iter().map(|&(name, app, drive)| Scene {
         name: name.to_owned(),
         width: crate::SIZE.0,
@@ -222,11 +209,46 @@ pub fn scenes() -> Vec<Scene> {
     scenes
 }
 
+/// Synthetic Studio fixtures are explicit selections only. The standard theme inventory and
+/// its coverage, paint and clipping baselines stay independent of the desktop environment.
+pub fn studio() -> Vec<Scene> {
+    let mut list = Vec::new();
+    for (page, heading) in [
+        ("generation", "Suno library"),
+        ("agents-busy", "Agent connection"),
+        ("agents-error", "Agent connection"),
+        ("mastering", "Signal chain"),
+    ] {
+        for width in [480., 777., 1440.] {
+            list.push(Scene {
+                name: format!("studio-{page}-{width}"),
+                width,
+                app: Arc::new(move || {
+                    let mut app = crate::demo_app();
+                    app.preview_studio(page);
+                    Ok(app)
+                }),
+                drive: Arc::new(move |h| {
+                    // Sample moving meters at a fixed frame instead of waiting for idle.
+                    h.run_steps(5);
+                    for label in ["Stop", heading] {
+                        if h.query_all_by_label(label).next().is_none() {
+                            return Err(format!("Studio {page} is missing {label:?}"));
+                        }
+                    }
+                    Ok(())
+                }),
+            });
+        }
+    }
+    list
+}
+
 /// The scenes to draw: all of them, or only the one called `only`, each with `pointer` done after
 /// it is driven.
 pub fn select(only: Option<&str>, pointer: Option<&Pointer>) -> Vec<Scene> {
-    scenes()
-        .into_iter()
+    let list = if only.is_some_and(|name| name.starts_with("studio-")) { studio() } else { scenes() };
+    list.into_iter()
         .filter(|s| only.is_none_or(|name| s.name == name))
         .map(|s| match pointer {
             Some(pointer) => with_pointer(s, pointer.clone()),
@@ -237,7 +259,7 @@ pub fn select(only: Option<&str>, pointer: Option<&Pointer>) -> Vec<Scene> {
 
 /// The scene called `name`.
 pub fn find(name: &str) -> Option<Scene> {
-    scenes().into_iter().find(|s| s.name == name)
+    select(Some(name), None).into_iter().next()
 }
 
 /// What the pointer does in a scene once it is driven, on the first control with a label: `--hover`

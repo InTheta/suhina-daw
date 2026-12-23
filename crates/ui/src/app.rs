@@ -4271,7 +4271,8 @@ impl App {
         self.frame_trace.mark("sample map analysis");
         let dropped = self.dropped_files(ui);
         let device_keyboard = crate::detail::device_canvas::owns_keyboard(ui.ctx());
-        if !self.color_window_owns_keyboard(ui.ctx()) && !device_keyboard {
+        let studio_keyboard = self.engineer.studio_keyboard(ui.ctx());
+        if !self.color_window_owns_keyboard(ui.ctx()) && !device_keyboard && !studio_keyboard {
             keys_for_shortcuts(ui.ctx());
         }
         if !device_keyboard {
@@ -4458,7 +4459,8 @@ impl App {
         self.engineer.check_task_target(self.studio_target(), self.settings.agents);
         self.engineer.receive_task(ui);
         if self.session().is_some() {
-            self.engineer.navigation(ui, &project_info, &timing);
+            let project_info = self.engineer.preview_title(ui.ctx()).unwrap_or(&project_info);
+            self.studio_navigation(ui, project_info, &timing);
         }
         // Surface a remote audition, but let an explicit panel close restore Current.
         if !self.pressure_was_visible

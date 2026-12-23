@@ -2,16 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `suhina-theme-render <folder | built-in id> [--backdrop <image.png>] [--out <folder>]
-//! [--scale <n>] [--scene <name> [--hover <label> | --press <label>]] [--outline]
+//! [--scale <n>] [--studio-matrix | --scene <name> [--hover <label> | --press <label>]] [--outline]
 //! [--budget | --coverage | --probe <x,y>]`: the theme drawn in every scene, as PNGs (see the
 //! library's documentation), or what the style engine did in them.
 
 use std::path::PathBuf;
 
 use suhina_theme_render::scenes::Pointer;
-use suhina_theme_render::{Subject, budget, composite, inspect, render_all, scenes};
+use suhina_theme_render::{Subject, budget, composite, inspect, render_all, render_studio_matrix, scenes};
 
-const USAGE: &str = "usage: suhina-theme-render <theme-folder | built-in-theme-id> [--backdrop <image.png>] [--out <folder>] [--scale <n>] [--scene <name> [--hover <label> | --press <label>]] [--outline] [--budget | --coverage | --probe <x,y>]
+const USAGE: &str = "usage: suhina-theme-render <theme-folder | built-in-theme-id> [--backdrop <image.png>] [--out <folder>] [--scale <n>] [--studio-matrix | --scene <name> [--hover <label> | --press <label>]] [--outline] [--budget | --coverage | --probe <x,y>]
 
 Draws the theme in each scene of the demo project and writes <scene>.raw.png (the window's own
 pixels, with their alpha) and <scene>.png (the window over the backdrop, blurred behind a
@@ -19,6 +19,12 @@ see-through window) into the out folder (default: theme-shots). --hover and --pr
 --scene, put the pointer over the control with that label, its button held down with --press,
 once the scene is driven. --outline also writes <scene>.outline.png, with every element's box and
 name drawn over the window.
+
+  --studio-matrix  Render populated Studio previews at 480, 777 and 1440 points wide.
+                   Uses scales 0.9, 1, 1.25 and 1.5 unless --scale chooses one.
+                   Output names include the scale, e.g. studio-agents-busy-777@1.25x.png.
+  --scene          Single Studio scenes take names such as studio-generation-480,
+                   studio-agents-busy-777, studio-agents-error-777 and studio-mastering-1440.
 
 Instead of drawing, with no GPU:
   --budget     prints the style engine's counts for each scene.
@@ -31,7 +37,8 @@ struct Args {
     theme: String,
     backdrop: Option<PathBuf>,
     out: PathBuf,
-    scale: f32,
+    scale: Option<f32>,
+    studio_matrix: bool,
     scene: Option<String>,
     pointer: Option<Pointer>,
     outline: bool,
@@ -58,7 +65,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
         theme: String::new(),
         backdrop: None,
         out: "theme-shots".into(),
-        scale: 1.0,
+        scale: None,
+        studio_matrix: false,
         scene: None,
         pointer: None,
         outline: false,
@@ -77,18 +85,20 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
         match arg.as_str() {
             "--backdrop" => parsed.backdrop = Some(value("--backdrop")?.into()),
             "--out" | "-o" => parsed.out = value("--out")?.into(),
+            "--studio-matrix" => parsed.studio_matrix = true,
             "--scale" => {
-                parsed.scale = value("--scale")?
-                    .parse()
-                    .ok()
-                    .filter(|s: &f32| (0.5..=4.0).contains(s))
-                    .ok_or("--scale takes a number from 0.5 to 4")?;
+                parsed.scale = Some(
+                    value("--scale")?
+                        .parse()
+                        .ok()
+                        .filter(|s: &f32| (0.5..=4.0).contains(s))
+                        .ok_or("--scale takes a number from 0.5 to 4")?,
+                );
             }
             "--scene" => {
                 let name = value("--scene")?;
-                let all = scenes::scenes();
-                if !all.iter().any(|s| s.name == name) {
-                    let names: Vec<_> = all.into_iter().map(|s| s.name).collect();
+                if scenes::find(&name).is_none() {
+                    let names: Vec<_> = scenes::scenes().into_iter().chain(scenes::studio()).map(|s| s.name).collect();
                     return Err(format!("no scene {name:?}; the scenes are {}", names.join(", ")));
                 }
                 parsed.scene = Some(name);
@@ -123,6 +133,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
         }
     }
     parsed.theme = theme.ok_or(USAGE)?;
+    if parsed.studio_matrix && (parsed.scene.is_some() || parsed.mode != Mode::Draw) {
+        return Err(format!(
+            "--studio-matrix draws Studio PNGs and cannot be combined with --scene, --budget, --coverage or --probe\n\n{USAGE}"
+        ));
+    }
     // A label belongs to a scene: every other scene would fail for want of it.
     if parsed.pointer.is_some() && parsed.scene.is_none() {
         return Err(format!("--hover and --press need --scene\n\n{USAGE}"));
@@ -225,15 +240,19 @@ fn run() -> Result<(), String> {
         Some(path) => image::open(path).map_err(|e| format!("{}: {e}", path.display()))?.to_rgba8(),
         None => composite::default_backdrop(),
     };
-    let done = render_all(
-        &subject,
-        &backdrop,
-        &args.out,
-        args.scale,
-        args.scene.as_deref(),
-        args.pointer.as_ref(),
-        args.outline,
-    )?;
+    let done = if args.studio_matrix {
+        render_studio_matrix(&subject, &backdrop, &args.out, args.scale, args.outline)?
+    } else {
+        render_all(
+            &subject,
+            &backdrop,
+            &args.out,
+            args.scale.unwrap_or(1.0),
+            args.scene.as_deref(),
+            args.pointer.as_ref(),
+            args.outline,
+        )?
+    };
     for problem in &done.failed {
         eprintln!("not drawn: {problem}");
     }
@@ -268,6 +287,18 @@ mod tests {
             Command::Run(args) => Ok(args),
             Command::Help => Err("help".into()),
         }
+    }
+
+    #[test]
+    fn studio_matrix_accepts_one_scale_or_the_whole_set() {
+        let full = parsed(&["suhina-studio", "--studio-matrix"]).unwrap();
+        assert!(full.studio_matrix && full.scale.is_none());
+        let single = parsed(&["suhina-studio", "--studio-matrix", "--scale", "1.25"]).unwrap();
+        assert_eq!(single.scale, Some(1.25));
+        assert!(parsed(&["suhina-studio", "--scene", "studio-generation-777"]).is_ok());
+        assert!(parsed(&["suhina-studio", "--studio-matrix", "--scene", "launcher"]).is_err());
+        assert!(parsed(&["suhina-studio", "--studio-matrix", "--budget"]).is_err());
+        assert!(parsed(&["suhina-studio", "--studio-matrix", "--hover", "Stop"]).is_err());
     }
 
     #[test]
