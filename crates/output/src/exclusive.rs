@@ -243,6 +243,7 @@ fn run(
         if event.wait_for_event(WAIT_MS).is_err() {
             continue;
         }
+        let timing = progress.callbacks.start();
         let Ok(space) = client.get_available_space_in_frames() else {
             progress.fail();
             break;
@@ -267,6 +268,7 @@ fn run(
             break;
         }
         progress.add_frames(space);
+        progress.callbacks.finish(timing, space, sample_rate);
     }
     let _ = client.stop_stream();
 }

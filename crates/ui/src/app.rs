@@ -4012,6 +4012,7 @@ impl App {
 
     /// Draws the window into `ui` and runs what the user asked for.
     pub fn ui(&mut self, ui: &mut Ui) {
+        let frame_start = self.engineer.studio_enabled.then(std::time::Instant::now);
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F10)) {
             self.engineer.show_arrangement();
             pressure::toggle(ui.ctx());
@@ -4035,6 +4036,22 @@ impl App {
             session.set_arrangement_zoom(self.arrangement.beat_width, vertical_zoom);
         }
         crate::kit::widgets::hide_pointer_during_value_drag(ui.ctx());
+        if let Some(start) = frame_start {
+            self.engineer.record_frame(start.elapsed());
+            if self.engineer.benchmark.is_some()
+                && let Ok(session) = self.projects.session_mut(None)
+            {
+                // Finish the clean disposable project in this frame. A plug-in may
+                // otherwise dirty its state before a queued OS close is delivered.
+                if self.engineer.benchmark_frame(ui.ctx(), session, &mut self.shown)
+                    && self.projects.len() == 1
+                    && self.source_editor.is_none()
+                    && self.quitting.is_none()
+                {
+                    self.start_quitting(ui.ctx());
+                }
+            }
+        }
     }
 
     fn ui_content(&mut self, ui: &mut Ui) {
