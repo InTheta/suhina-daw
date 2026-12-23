@@ -77,17 +77,18 @@ pub(super) fn report(v: &V, base: &Path, cancelled: bool, result: R<String>) -> 
     let complete =
         answer.as_ref().is_some_and(|a| a["complete"] == true && a["count"].as_u64() == Some(records.len() as u64));
     let verified = records.iter().filter(|r| r["outcome"] == "verified").count();
+    let edits = if verified == 1 { "edit" } else { "edits" };
     let (status, message) = if cancelled {
         (
             "cancelled",
-            format!("Cancelled. {verified} verified edits retained. Check any uncertain edits before retrying."),
+            format!("Cancelled. {verified} verified {edits} retained. Check any uncertain edits before retrying."),
         )
     } else if !bad && complete && !records.is_empty() {
-        ("complete", format!("{verified} edits verified against the project."))
+        ("complete", format!("{verified} {edits} verified against the project."))
     } else if records.is_empty() && !bad && answer.is_some() {
         ("read_only", "Project read. No edits were verified.".into())
     } else if !records.is_empty() {
-        ("partial", format!("Task incomplete. {verified} edits verified. Inspect the project before retrying."))
+        ("partial", format!("Task incomplete. {verified} {edits} verified. Inspect the project before retrying."))
     } else {
         ("failed", "Task incomplete. Check approval, connection and active project. No edits were verified.".into())
     };
