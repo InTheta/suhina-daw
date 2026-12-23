@@ -7,6 +7,25 @@ use crate::*;
 
 /// Serves MCP on stdin/stdout. Nothing else may be printed to stdout while it runs.
 pub(crate) fn mcp(args: &[String]) -> Result<(), String> {
+    if args == ["--probe"] {
+        use suhina_automation::endpoint::{self, Endpoint};
+        let folder = endpoint::build_folder().map_err(|e| e.to_string())?;
+        let key = endpoint::build_key(&folder);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        let status = runtime.block_on(async {
+            match endpoint::connect(&key, Endpoint::Mcp).await {
+                Ok(_) => "available",
+                Err(e) if endpoint::is_absent(&e) => match endpoint::connect(&key, Endpoint::App).await {
+                    Ok(_) => "disabled",
+                    Err(e) if endpoint::is_absent(&e) => "offline",
+                    Err(_) => "unreachable",
+                },
+                Err(_) => "unreachable",
+            }
+        });
+        println!("{status}");
+        return Ok(());
+    }
     let mut read_root = None;
     let mut write_root = None;
     let mut audio = false;
