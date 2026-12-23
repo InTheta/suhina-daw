@@ -1,3 +1,4 @@
+// Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Full Studio workspaces. All project edits use the session command surface.
 use super::*;
@@ -6,6 +7,10 @@ use crate::kit::{
     widgets::text_input,
 };
 use suhina_engine::model::TrackId;
+
+mod tasks;
+use tasks::{Receipt, Task};
+type Target = (u32, u64);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 enum View {
@@ -27,9 +32,11 @@ pub(super) struct Workspace {
     last_read: Option<(Instant, Value)>,
     grant: Option<(String, std::time::Instant)>,
     consent: bool,
-    task: Option<Receiver<Result<Value, String>>>,
-    target: Option<u32>,
-    report: String,
+    task: Option<Task>,
+    target: Option<Target>,
+    receipts: VecDeque<Receipt>,
+    disconnect: Option<u64>,
+    current: Option<Target>,
     selected: usize,
     notice: String,
     owner: Option<u32>,
@@ -56,23 +63,7 @@ impl Workspace {
                 }
             }
         }
-        let Some(rx) = &self.task else { return };
-        match rx.try_recv() {
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ui.ctx().request_repaint_after(Duration::from_millis(150));
-                return;
-            }
-            Ok(Ok(v)) => {
-                self.report = format!(
-                    "{}\n\n{}",
-                    v["message"].as_str().unwrap_or("No response"),
-                    v["actions"].as_str().unwrap_or("")
-                )
-            }
-            _ => self.report = "Connection interrupted. Check the project before retrying.".into(),
-        }
-        self.grant = None;
-        self.task = None;
+        self.receive_task(ui);
     }
     fn connection_panel(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>) {
         let title = s.source().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("Unsaved project");
@@ -105,7 +96,7 @@ impl Workspace {
                 .is_ok()
             {
                 self.last_read = None;
-                self.target = id;
+                self.target = id.map(|tab| (tab, s.studio_identity()));
                 self.probe = Some(rx);
                 self.grant = Some((key, Instant::now()));
                 ui.ctx().request_repaint();
@@ -125,7 +116,7 @@ impl Workspace {
     }
     fn control(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>, name: &str, ready: bool) {
         ui.heading("Live control");
-        ui.label("Describe an edit to this project. Each successful change can be undone in Arrangement.");
+        ui.label("Describe an edit to this project. Cancel stops new work and keeps completed edits.");
         if text_input(
             ui,
             egui::TextEdit::multiline(&mut self.goal)
@@ -152,41 +143,15 @@ impl Workspace {
             && !s.comparing_mix();
         if button_if(ui, &format!("Run with {name}"), can).clicked() {
             self.consent = false;
-            if let Ok(info) = s.execute("project.info", &json!({})) {
-                let main =
-                    s.project().main_channel().map(|m| m.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>());
-                let mut bytes = [0; 16];
-                if getrandom::fill(&mut bytes).is_err() {
-                    self.report = "Could not create a private task key.".into();
-                    return;
-                };
-                let key = format!("{:032x}", u128::from_le_bytes(bytes));
-                let payload = json!({"op":"control","task_key":key,"consent":true,"provider":name,"request":self.goal,"project":id,"editor":info["editor_instance"],"identity":info["project_id"],"source":info["source"],"main":main});
-                let (tx, rx) = channel();
-                if std::thread::Builder::new()
-                    .name("studio-controller".into())
-                    .spawn(move || {
-                        let _ = tx.send(review(payload));
-                    })
-                    .is_ok()
-                {
-                    self.grant = Some((key, std::time::Instant::now()));
-                    self.target = id;
-                    self.task = Some(rx);
-                    self.report = "Connecting to this project with one-task MCP access.".into();
-                    ui.ctx().request_repaint();
-                } else {
-                    self.report = "Could not launch agent.".into();
+            if let Some(tab) = id {
+                match self.start_task(s, tab, name) {
+                    Ok(()) => ui.ctx().request_repaint(),
+                    Err(error) => self.notice = error,
                 }
             }
         }
         ui.separator();
-        if let Some(tab) = self.target {
-            ui.strong(format!("Task record   /   Project {tab}"));
-        }
-        egui::ScrollArea::vertical().id_salt("live-log").show(ui, |ui| {
-            ui.label(&self.report);
-        });
+        self.task_panel(ui, id.map(|tab| (tab, s.studio_identity())));
     }
     fn chain(&mut self, ui: &mut Ui, s: &mut Session, studio: &mut studio::Studio) {
         ui.heading("Signal chain");
@@ -308,12 +273,20 @@ impl Engineer {
             w.last_read = None;
         }
     }
-    pub(in crate::app) fn consume_task(&mut self, key: &str, active: Option<u32>) -> bool {
+    pub(in crate::app) fn consume_task(&mut self, key: &str, active: Option<Target>, connection: u64) -> bool {
         let w = &mut self.workspace;
-        (w.task.is_some() || w.probe.is_some())
+        if (w.task.is_some() || w.probe.is_some())
             && w.target.is_some()
             && w.target == active
             && w.grant.take_if(|(expected, issued)| expected == key && issued.elapsed().as_secs() < 220).is_some()
+        {
+            if let Some(task) = &mut w.task {
+                task.connection = Some(connection);
+            }
+            true
+        } else {
+            false
+        }
     }
 
     pub(in crate::app) fn full(&self) -> bool {
@@ -327,7 +300,6 @@ impl Engineer {
         if !self.studio_enabled {
             return;
         }
-        self.workspace.receive(ui);
         egui::Panel::top("studio-nav").exact_size(34.).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
             egui::ScrollArea::horizontal().id_salt("studio-tabs").show(ui, |ui| {
@@ -354,9 +326,7 @@ impl Engineer {
                             }
                         }
                     }
-                    if self.workspace.task.is_some() {
-                        ui.label("MCP active");
-                    }
+                    self.workspace.task_button(ui);
                     if ui.available_width() > 180. {
                         ui.separator();
                         ui.small(timing);
@@ -475,16 +445,17 @@ mod tests {
     fn studio_task_requires_active_project_and_fresh_single_use_grant() {
         let mut engineer = Engineer::default();
         let (_tx, rx) = channel();
-        engineer.workspace.task = Some(rx);
-        engineer.workspace.target = Some(7);
+        engineer.workspace.probe = Some(rx);
+        engineer.workspace.target = Some((7, 100));
         engineer.workspace.grant = Some(("secret".into(), std::time::Instant::now()));
-        assert!(!engineer.consume_task("wrong", Some(7)));
-        assert!(!engineer.consume_task("secret", Some(9)));
-        assert!(engineer.consume_task("secret", Some(7)));
-        assert!(!engineer.consume_task("secret", Some(7)));
+        assert!(!engineer.consume_task("wrong", Some((7, 100)), 1));
+        assert!(!engineer.consume_task("secret", Some((9, 100)), 2));
+        assert!(!engineer.consume_task("secret", Some((7, 101)), 3));
+        assert!(engineer.consume_task("secret", Some((7, 100)), 4));
+        assert!(!engineer.consume_task("secret", Some((7, 100)), 4));
         engineer.workspace.grant = Some(("old".into(), std::time::Instant::now() - Duration::from_secs(221)));
-        assert!(!engineer.consume_task("old", Some(7)));
-        engineer.workspace.task = None;
-        assert!(!engineer.consume_task("old", Some(7)));
+        assert!(!engineer.consume_task("old", Some((7, 100)), 4));
+        engineer.workspace.probe = None;
+        assert!(!engineer.consume_task("old", Some((7, 100)), 4));
     }
 }

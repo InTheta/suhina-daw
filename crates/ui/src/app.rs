@@ -1193,8 +1193,13 @@ impl App {
     }
 
     /// Only for the per-task connection launched by the live control button.
-    pub fn consume_studio_task(&mut self, key: &str) -> bool {
-        self.settings.agents && self.engineer.consume_task(key, self.projects.active().map(|p| p.0))
+    pub fn consume_studio_task(&mut self, key: &str, connection: u64) -> bool {
+        self.settings.agents && self.engineer.consume_task(key, self.studio_target(), connection)
+    }
+
+    fn studio_target(&self) -> Option<(u32, u64)> {
+        let id = self.projects.active()?;
+        Some((id.0, self.projects.get(id)?.studio_identity()))
     }
 
     /// Only the native endpoint can attest to this connection's identity.
@@ -1228,10 +1233,17 @@ impl App {
     /// The agents the person disconnected from the control bar since the last call. A
     /// disconnect forgets a remembered agent decision, so the next agent asks again.
     pub fn take_agent_disconnects(&mut self) -> Vec<u64> {
-        let disconnects = std::mem::take(&mut self.agent_disconnects);
+        let mut disconnects = std::mem::take(&mut self.agent_disconnects);
         if !disconnects.is_empty() {
             self.agent_remembered = None;
             self.agent_remember = false;
+        }
+        // Finishing a one-task connection must not clear unrelated remembered decisions.
+        self.engineer.check_task_target(self.studio_target(), self.settings.agents);
+        if let Some(connection) = self.engineer.take_task_disconnect()
+            && !disconnects.contains(&connection)
+        {
+            disconnects.push(connection);
         }
         disconnects
     }
@@ -4442,8 +4454,10 @@ impl App {
         if pressure::visible(ui.ctx()) && self.engineer.full() {
             self.engineer.show_arrangement();
         }
+        self.engineer.connection_state(self.settings.agents, self.agent_asks.len(), self.agents.len());
+        self.engineer.check_task_target(self.studio_target(), self.settings.agents);
+        self.engineer.receive_task(ui);
         if self.session().is_some() {
-            self.engineer.connection_state(self.settings.agents, self.agent_asks.len(), self.agents.len());
             self.engineer.navigation(ui, &project_info, &timing);
         }
         // Surface a remote audition, but let an explicit panel close restore Current.

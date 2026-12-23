@@ -21,8 +21,13 @@ The Studio launcher sets PRESSURE_REAL_APPDATA to the user's normal profile befo
   CLI launched by the sibling worker. The key goes through worker stdin and its temporary scope,
   never provider arguments or project data. On restart the grant is gone. Submit a new task after reopening.
   Ordinary external MCP clients retain their own approval flow. Other platforms use normal approval.
-  The worker checks active tab, project identity and source before each command. Provider output is advisory.
-  Only actions ending in OK are acknowledged. Earlier edits survive an interruption and can be undone from Arrangement.
+  Live control checks the active tab, project identity, source and editor lifetime at dispatch.
+  A task has a fresh request ID. Its worker reports progress and observes values before and after edits.
+  Completion requires verified edits and a matching provider completion count. Observed fields can
+  reveal concurrent changes but do not provide a transaction across the whole project.
+  Cancel, switch tabs or disable access to revoke this task. Check partial or uncertain results before
+  continuing. Earlier edits survive cancellation and can be undone from Arrangement.
+  The latest 32 task receipts are held in editor memory and shown on their original project.
   Never retry an uncertain write or a paid request automatically.
 
 ## Upstream checks
@@ -57,6 +62,15 @@ Never resubmit an interrupted edit without checking its effects. A terminated st
 process requires a client-side MCP reload. Restarting the editor cannot restore a closed pipe.
 
 ## Pressure Studio transport recovery
+
+Use Check local MCP in Agents for a read-only check of the active tab and local inventory.
+A successful check cannot establish the state of another application's stdio pipe.
+The CLI command `suhina-cli mcp --probe` reports endpoint availability without requesting consent.
+The Windows updater records the PID and exact start time of existing CLI instances for the specific
+rollback directory before it moves a running image. The editor still verifies the parent Codex
+package and respects the user's trust settings. A new process launched from a backup cannot inherit
+this exception. Keep client-owned processes running. A dead stdio pipe still requires a replacement
+client or a host-supported reload.
 
 Use pressure_live and pressure first for music work. If either registration reports Transport closed, reconnect automatically in this chat through the installed Rust client, without launching another Codex session. Use the executable in StudioLab/Suhina/PressureStudioMain.
 

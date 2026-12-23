@@ -1,3 +1,4 @@
+# Copyright (C) 2026 The Suhina contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Install a staged package at the existing endpoint. Never terminate stdio clients.
 [CmdletBinding(DefaultParameterSetName="All")]
@@ -39,6 +40,17 @@ try {
         $copy = Join-Path $pending $name
         $hash = (Get-FileHash -LiteralPath $copy).Hash
         if ((Get-FileHash -LiteralPath $dest).Hash -eq $hash) {continue}
+        if ($name -eq 'suhina-cli.exe') {
+            # Windows changes the process image path when the running file moves.
+            # Retain only exact process lifetimes, never a general trust rule for backups.
+            $clients = @(Get-Process -Name suhina-cli -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($_.Path -eq $dest -and !$_.HasExited) { "$($_.Id) $($_.StartTime.ToFileTimeUtc())" }
+            })
+            if ($clients.Count) {
+                $id = (Split-Path -Leaf $backup).Substring('rollback-studio-'.Length)
+                [IO.File]::WriteAllLines((Join-Path $root ".clients-$id"), [string[]]$clients)
+            }
+        }
         [IO.File]::Move($dest, (Join-Path $backup $name))
         $changed = @($name) + $changed
         [IO.File]::Move($copy, $dest)

@@ -292,87 +292,157 @@ fn studio_agent_controls_only_the_target_over_mcp() {
     let folder = host.parent().unwrap().to_path_buf();
     let endpoints = start(&folder);
     endpoints.set_enabled(true);
-    let mut projects = Projects::new();
-    let id = projects.add(suhina_session::Session::new(suhina_session::blank_project()), Some("Probe".into())).unwrap();
-    let info = projects.execute("project.info", &json!({})).unwrap();
-    let scope = folder.join("scope.json");
-    std::fs::write(
-        &scope,
-        json!({"live":true,"task_key":"test-only","project":id.0,"editor":info["editor_instance"],"identity":info["project_id"],"source":info["source"]}).to_string(),
-    )
-    .unwrap();
-    let mut child = Command::new(folder.join("pressure-runtime.exe"))
-        .args(["session"])
-        .arg(scope)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let (tx, rx) = mpsc::channel();
-    let stdout = child.stdout.take().unwrap();
-    std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
-            if tx.send(serde_json::from_str::<Value>(&line).unwrap()).is_err() {
-                break;
-            }
-        }
-    });
-    let mut send = |i: u32, name: &str, args: Value| {
-        writeln!(
-            input,
-            "{}",
-            json!({"jsonrpc":"2.0","id":i,"method":"tools/call","params":{"name":name,"arguments":args}})
+    // Every refusal closes that grant. Use a fresh MCP session and private journal per case.
+    for (round, case) in ["devices", "cancel", "switch", "concurrent"].into_iter().enumerate() {
+        let request = format!("{:016x}{round:016x}", std::process::id());
+        let job = std::env::temp_dir().join(format!("pressure-task-{request}"));
+        std::fs::create_dir(&job).unwrap();
+        let base = folder.join(case);
+        std::fs::create_dir(&base).unwrap();
+        let mut projects = Projects::new();
+        let id =
+            projects.add(suhina_session::Session::new(suhina_session::blank_project()), Some("Probe".into())).unwrap();
+        let info = projects.execute("project.info", &json!({})).unwrap();
+        let scope = base.join("scope.json");
+        std::fs::write(
+            &scope,
+            json!({"live":true,"task_key":"test-only","request_id":request,"job_dir":job,"provider":"Test agent",
+            "project":id.0,"editor":info["editor_instance"],"identity":info["project_id"],"source":info["source"]})
+            .to_string(),
         )
         .unwrap();
-        input.flush().unwrap();
-    };
-    send(1, "studio_context", json!({}));
-    let conn = frames(|| {
-        endpoints.take_events().into_iter().find_map(|e| match e {
-            AppEvent::Ask { connection, .. } => Some(connection),
-            _ => None,
-        })
-    });
-    assert_eq!(endpoints.run_jobs(&mut projects), 0);
-    assert_eq!(endpoints.take_studio_key(conn).as_deref(), Some("test-only"));
-    assert_eq!(endpoints.take_studio_key(conn), None);
-    endpoints.answer(conn, true);
-    let response = |projects: &mut Projects| {
-        frames(|| {
-            endpoints.run_jobs(projects);
-            rx.try_recv().ok()
-        })
-    };
-    let context = response(&mut projects);
-    assert!(!is_error(&context), "{context}");
-    send(2, "studio_command", json!({"id":"track.setMute","params":{"tracks":[1],"mute":true}}));
-    let reply = response(&mut projects);
-    assert!(!is_error(&reply), "{reply}");
-    assert_eq!(projects.execute("project.tracks", &json!({})).unwrap()[0]["mute"], true);
-    send(3, "studio_command", json!({"id":"device.add","params":{"track":"main","id":"eq"}}));
-    assert!(!is_error(&response(&mut projects)));
-    assert_eq!(projects.get(id).unwrap().project().main_channel().unwrap().devices.len(), 1);
-    send(6, "studio_context", json!({}));
-    let ctx = response(&mut projects);
-    let data: Value = serde_json::from_str(&text(&ctx)).unwrap();
-    assert_eq!(data["main"][0]["name"], "EQ");
-    let first = &data["main"][0]["params"][0];
-    assert!(first["id"].is_string(), "{data}");
-    send(
-        7,
-        "studio_command",
-        json!({"id":"device.setParam","params":{"track":"main","device":0,"param":first["id"],"value":first["value"]}}),
-    );
-    assert!(!is_error(&response(&mut projects)));
-    send(4, "studio_command", json!({"id":"track.delete","params":{"tracks":[1]}}));
-    assert!(is_error(&response(&mut projects)));
-    projects.add(suhina_session::Session::new(suhina_session::blank_project()), Some("Other".into())).unwrap();
-    send(5, "studio_command", json!({"id":"track.setMute","params":{"tracks":[1],"mute":false}}));
-    assert!(is_error(&response(&mut projects)));
-    assert_eq!(projects.execute_in(Some(id), "project.tracks", &json!({})).unwrap()[0]["mute"], true);
-    drop(input);
-    assert!(child.wait().unwrap().success());
+        let mut child = Command::new(folder.join("pressure-runtime.exe"))
+            .args(["session"])
+            .arg(scope)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let stdout = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(serde_json::from_str::<Value>(&line).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut send = |i: u32, name: &str, args: Value| {
+            writeln!(
+                input,
+                "{}",
+                json!({"jsonrpc":"2.0","id":i,"method":"tools/call","params":{"name":name,"arguments":args}})
+            )
+            .unwrap();
+            input.flush().unwrap();
+        };
+        send(1, "studio_context", json!({}));
+        let conn = frames(|| {
+            endpoints.take_events().into_iter().find_map(|e| match e {
+                AppEvent::Ask { connection, .. } => Some(connection),
+                _ => None,
+            })
+        });
+        assert_eq!(endpoints.run_jobs(&mut projects), 0);
+        assert_eq!(endpoints.take_studio_key(conn).as_deref(), Some("test-only"));
+        assert_eq!(endpoints.take_studio_key(conn), None);
+        endpoints.answer(conn, true);
+        let response = |projects: &mut Projects| {
+            frames(|| {
+                endpoints.run_jobs(projects);
+                rx.try_recv().ok()
+            })
+        };
+        let context = response(&mut projects);
+        assert!(!is_error(&context), "{context}");
+        let tracks = projects.execute("project.tracks", &json!({})).unwrap();
+        assert_eq!(std::fs::read_to_string(job.join("progress")).unwrap(), "Reading");
+        send(2, "studio_command", json!({"id":"track.setMute","params":{"tracks":[1],"mute":true}}));
+        let reply = response(&mut projects);
+        assert!(!is_error(&reply), "{reply}");
+        let journal = || {
+            std::fs::read_to_string(base.join("actions"))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let first_edit = journal();
+        assert_eq!(first_edit.len(), 1);
+        let receipt = &first_edit[0];
+        assert_eq!(receipt["request_id"], request);
+        assert_eq!(receipt["provider"], "Test agent");
+        assert_eq!(receipt["project"], id.0);
+        assert_eq!(receipt["outcome"], "verified");
+        assert_eq!(receipt["before"][0]["name"], tracks[0]["name"]);
+        assert_eq!(receipt["before"][0]["value"], false);
+        assert_eq!(receipt["after"][0]["value"], true);
+        assert_eq!(std::fs::read_to_string(job.join("progress")).unwrap(), "Verifying");
+        assert!(!base.join("pending").exists());
+        let mut expected = tracks.clone();
+        expected[0]["mute"] = json!(true);
+        assert_eq!(projects.execute("project.tracks", &json!({})).unwrap(), expected);
+        if case == "devices" {
+            send(8, "studio_command", json!({"id":"track.adjustVolume","params":{"tracks":[1],"db":-1.5}}));
+            let changed = response(&mut projects);
+            assert!(!is_error(&changed), "{changed}");
+            let edits = journal();
+            assert_eq!(edits[1]["before"][0]["unit"], "dB");
+            assert_eq!(edits[1]["before"][0]["value"], 0.0);
+            assert_eq!(edits[1]["after"][0]["value"], -1.5);
+            send(3, "studio_command", json!({"id":"device.add","params":{"track":"main","id":"eq"}}));
+            assert!(!is_error(&response(&mut projects)));
+            assert_eq!(projects.get(id).unwrap().project().main_channel().unwrap().devices.len(), 1);
+            send(6, "studio_context", json!({}));
+            let ctx = response(&mut projects);
+            let data: Value = serde_json::from_str(&text(&ctx)).unwrap();
+            assert_eq!(data["main"][0]["name"], "EQ");
+            let first = &data["main"][0]["params"][0];
+            assert!(first["id"].is_string(), "{data}");
+            send(
+                7,
+                "studio_command",
+                json!({"id":"device.setParam","params":{"track":"main","device":0,"param":first["id"],"value":first["value"]}}),
+            );
+            assert!(!is_error(&response(&mut projects)));
+            send(4, "studio_command", json!({"id":"track.delete","params":{"tracks":[1]}}));
+            assert!(is_error(&response(&mut projects)));
+            let edits = journal();
+            assert_eq!(edits.len(), 4);
+            assert!(edits.iter().all(|e| e["outcome"] == "verified"));
+            assert_eq!(edits[2]["after"][0]["value"], json!(["EQ"]));
+            assert_eq!(edits[3]["after"][0]["parameter"], first["id"]);
+        } else {
+            match case {
+                "cancel" => std::fs::write(job.join("cancel"), "").unwrap(),
+                "switch" => {
+                    projects
+                        .add(suhina_session::Session::new(suhina_session::blank_project()), Some("Other".into()))
+                        .unwrap();
+                }
+                "concurrent" => {
+                    projects.execute("track.setMute", &json!({"tracks":[2],"mute":true})).unwrap();
+                    expected[1]["mute"] = json!(true);
+                }
+                _ => panic!("unexpected case"),
+            }
+            send(5, "studio_command", json!({"id":"track.setMute","params":{"tracks":[1],"mute":false}}));
+            assert!(is_error(&response(&mut projects)));
+            assert_eq!(projects.execute_in(Some(id), "project.tracks", &json!({})).unwrap(), expected);
+            if case == "concurrent" {
+                assert_eq!(journal()[1]["outcome"], "concurrent");
+            } else {
+                assert_eq!(journal(), first_edit);
+            }
+            if case == "switch" {
+                assert_eq!(projects.execute("project.tracks", &json!({})).unwrap(), tracks);
+            }
+        }
+        drop(input);
+        assert!(child.wait().unwrap().success());
+        std::fs::remove_dir_all(job).unwrap();
+    }
 }
 
 /// No editor at handshake, followed by two desktop lifetimes and an in-place CLI swap.

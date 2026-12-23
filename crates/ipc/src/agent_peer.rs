@@ -85,7 +85,25 @@ fn codex_image(image: &Path) -> bool {
         && image == root.join(r"app\resources\codex.exe")
 }
 
-/// Only the CLI beside the desktop app, launched directly by the packaged Codex
+// QueryFullProcessImageName follows a renamed executable. Accept an updater
+// receipt only for the exact process alive before that move. Never authorize
+// a fresh launch from a backup or use this exception for task workers.
+fn retained_cli(exe: &Path, sibling: &Path, pid: u32, started: u64) -> bool {
+    let Some(root) = sibling.parent() else { return false };
+    let Some(backup) = exe.parent().and_then(Path::file_name).and_then(|s| s.to_str()) else { return false };
+    let Some(id) = backup.strip_prefix("rollback-studio-") else { return false };
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let Some(parent) = root.parent() else { return false };
+    if exe != parent.join(backup).join("suhina-cli.exe") {
+        return false;
+    }
+    let receipt = root.join(format!(".clients-{id}"));
+    std::fs::read_to_string(receipt).is_ok_and(|s| s.lines().any(|l| l == format!("{pid} {started}")))
+}
+
+/// Only the installed CLI or a retained instance, launched directly by the packaged Codex
 /// executable, qualifies. A script or an unknown peer always needs a manual click.
 pub fn identify(pipe: &impl AsRawHandle) -> Option<(String, bool)> {
     let mut pid = 0;
@@ -95,7 +113,8 @@ pub fn identify(pipe: &impl AsRawHandle) -> Option<(String, bool)> {
     }
     let (_client, exe, started) = process(pid)?;
     let sibling = std::env::current_exe().ok()?.with_file_name("suhina-cli.exe");
-    if !exe.to_str()?.eq_ignore_ascii_case(sibling.to_str()?) {
+    let installed = exe.to_str()?.eq_ignore_ascii_case(sibling.to_str()?);
+    if !installed && !retained_cli(&exe, &sibling, pid, started) {
         return None;
     }
     let (parent, image, born) = process(parent_id(pid)?)?;
@@ -103,7 +122,7 @@ pub fn identify(pipe: &impl AsRawHandle) -> Option<(String, bool)> {
         return None;
     }
     // Reserve this label for the packaged worker, never for a same-named process elsewhere.
-    if image.to_str()?.eq_ignore_ascii_case(sibling.with_file_name("pressure-runtime.exe").to_str()?) {
+    if installed && image.to_str()?.eq_ignore_ascii_case(sibling.with_file_name("pressure-runtime.exe").to_str()?) {
         return Some(("Pressure Studio worker".into(), false));
     }
     let verified = codex_image(&image) && codex_package(&parent);
@@ -117,6 +136,24 @@ pub fn identify(pipe: &impl AsRawHandle) -> Option<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retained_instances_require_both_exact_path_and_process_lifetime() {
+        let root = std::env::temp_dir().join(format!("pressure-ipc-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let sibling = root.join("suhina-cli.exe");
+        let id = "0123456789abcdef0123456789abcdef";
+        let exe = root.with_file_name(format!("rollback-studio-{id}")).join("suhina-cli.exe");
+        assert!(!retained_cli(&exe, &sibling, 4, 5));
+        let path = root.join(format!(".clients-{id}"));
+        std::fs::write(&path, "4 5\n").unwrap();
+        assert!(retained_cli(&exe, &sibling, 4, 5));
+        assert!(!retained_cli(&exe, &sibling, 4, 6));
+        assert!(!retained_cli(&exe, &sibling, 3, 5));
+        assert!(!retained_cli(&exe.with_file_name("other.exe"), &sibling, 4, 5));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn package_image_must_be_exact() {
         let root = Path::new(r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1215.2850.0_x64__2p2nqsd0c76g0");
