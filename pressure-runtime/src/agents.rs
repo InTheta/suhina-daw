@@ -311,7 +311,9 @@ pub fn ask(v: &V, live: bool) -> R<V> {
         } else {
             "MCP task incomplete. Check connection approval and inspect any logged edits before retrying.".into()
         };
-        return Ok(json!({"ok":read && result_ok,"message":message.chars().take(1600).collect::<String>(),"actions":audit}));
+        return Ok(
+            json!({"ok":read && result_ok,"message":message.chars().take(1600).collect::<String>(),"actions":audit}),
+        );
     }
     if !read {
         return Err("No capture".into());

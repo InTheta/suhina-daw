@@ -58,7 +58,10 @@ impl Peer {
         self.init_as("Pressure Studio")
     }
     pub fn init_as(&mut self, name: &str) -> R<()> {
-        self.request("initialize",json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":name,"version":"1.0"}}))?;
+        self.request(
+            "initialize",
+            json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":name,"version":"1.0"}}),
+        )?;
         self.notify("notifications/initialized", json!({}))
     }
     pub fn call(&mut self, name: &str, args: V) -> R<V> {

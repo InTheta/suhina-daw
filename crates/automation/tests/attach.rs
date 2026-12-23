@@ -270,10 +270,26 @@ fn studio_agent_controls_only_the_target_over_mcp() {
     use std::io::{BufRead, Write};
     use std::process::{Command, Stdio};
     let package = PathBuf::from(std::env::var_os("PRESSURE_TEST_PACKAGE").unwrap());
-    let folder = build_folder("studio-agent-control");
-    for exe in ["pressure-runtime.exe", "suhina-cli.exe"] {
-        std::fs::copy(package.join(exe), folder.join(exe)).unwrap();
+    // Attestation requires the test host, worker and CLI to be actual siblings.
+    let host = std::env::current_exe().unwrap();
+    if std::env::var_os("PRESSURE_TEST_CHILD").is_none() {
+        let folder = std::env::temp_dir().join(format!("studio-agent-control-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        for exe in ["pressure-runtime.exe", "suhina-cli.exe"] {
+            std::fs::copy(package.join(exe), folder.join(exe)).unwrap();
+        }
+        let probe = folder.join("studio-probe.exe");
+        std::fs::copy(host, &probe).unwrap();
+        let result = Command::new(probe)
+            .env("PRESSURE_TEST_CHILD", "1")
+            .args(["--ignored", "--exact", "studio_agent_controls_only_the_target_over_mcp"])
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+        assert!(result.success());
+        return;
     }
+    let folder = host.parent().unwrap().to_path_buf();
     let endpoints = start(&folder);
     endpoints.set_enabled(true);
     let mut projects = Projects::new();
