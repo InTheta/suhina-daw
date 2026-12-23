@@ -25,6 +25,30 @@ pub(super) struct Receipt {
     detail: String,
 }
 
+impl Workspace {
+    pub(super) fn preview_task(&mut self, target: Target, busy: bool) {
+        if busy {
+            self.task = Some(Task {
+                target,
+                request: "demo-12-stems".into(),
+                provider: "Codex".into(),
+                connection: None,
+                cancel: Some(channel().0),
+                progress: channel().1,
+                phase: "Verifying".into(),
+                result: channel().1,
+            });
+        } else {
+            self.receipts.push_back(Receipt {
+                target,
+                title: "Claude Code · Failed · Demo mix".into(),
+                detail: "Connection interrupted before verification. Check Bass in the mixer before trying again."
+                    .into(),
+            });
+        }
+    }
+}
+
 impl Task {
     fn receipt(&self, result: Result<Value, String>) -> Receipt {
         let value = result.unwrap_or_default();
@@ -127,7 +151,12 @@ fn run(
 impl Workspace {
     pub(super) fn start_task(&mut self, s: &mut Session, tab: u32, provider: &str) -> Result<(), String> {
         let target = (tab, s.studio_identity());
-        if self.current != Some(target) || self.task.is_some() || self.probe.is_some() || !self.access {
+        if self.preview_peak.is_some()
+            || self.current != Some(target)
+            || self.task.is_some()
+            || self.probe.is_some()
+            || !self.access
+        {
             return Err("Check the active project and agent connection.".into());
         }
         let info = s.execute("project.info", &json!({})).map_err(|e| e.to_string())?;
@@ -180,6 +209,9 @@ impl Workspace {
     }
 
     pub(super) fn receive_task(&mut self, ui: &Ui) {
+        if self.preview_peak.is_some() {
+            return;
+        }
         let Some(task) = &mut self.task else { return };
         if let Some(phase) = task.progress.try_iter().last()
             && task.cancel.is_some()
@@ -247,7 +279,7 @@ impl Engineer {
             w.grant = None;
             w.consent = false;
         }
-        if w.task.as_ref().is_some_and(|task| !enabled || Some(task.target) != active) {
+        if w.task.as_ref().is_some_and(|task| (!enabled && w.preview_peak.is_none()) || Some(task.target) != active) {
             w.cancel_task();
         }
     }

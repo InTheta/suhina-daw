@@ -3,10 +3,14 @@ description: Pressure mix review, elapsed time, Break Lab clip transfers and Dub
 read_when: Pressure, mix review, Break Lab, Dub Roll, elapsed time, loop hold, triplets
 type: spec
 status: current
-last_verified: 2026-12-20
+last_verified: 2026-12-23
 covers:
   - crates/ui/src/app/pressure.rs
   - crates/ui/src/app/pressure/studio.rs
+  - crates/ui/src/app/pressure/workspaces.rs
+  - crates/ui/src/app/pressure/workspaces/preview.rs
+  - crates/ui/src/app/pressure/workspaces/transport.rs
+  - crates/ui/src/app/pressure/workspaces/tasks.rs
   - crates/ui/src/arrangement/arrangement_view/elapsed.rs
   - devices/dub-roll/src/lib.rs
   - devices/dub-roll/panel.json
@@ -178,6 +182,25 @@ Panes reflow to two columns at 740 available points and three at 1110. The
 page scrolls vertically. Search, refresh, file linking and adding prepared
 audio have icon targets with names and hover hints. Add to arrangement uses
 the same guarded stem import for prepared songs and selected files.
+
+Press F6 outside a text field to focus the current workspace. Left and Right
+cycle through Arrangement, Generation, Agents and Mastering. Tab and Shift+Tab
+move focus through the full workspace controls. Page Down and Page Up reveal
+the lower rows. With multiple projects open, use the second row or Ctrl+Tab
+to change projects without changing workspace. Changing projects cancels a
+pending task and clears the previous draft and approval.
+
+The record control needs a running output and an armed track. During recording
+the transport shows Recording and keeps Stop available. Disabled controls
+explain their prerequisites on hover. Stem rows shorten long names in the
+middle and keep the original name available to assistive technology.
+
+For a repeatable headless Windows check run
+`suhina-theme-render suhina-studio --studio-matrix --out studio-previews`.
+The four synthetic scenes cover 480, 777 and 1440 logical points at 90%,
+100%, 125% and 150%. They use simulated meter levels and local fixture data.
+Each combination generates a composited image and a raw PNG. Physical window
+and keyboard checks are separate.
 
 ### Client recovery
 

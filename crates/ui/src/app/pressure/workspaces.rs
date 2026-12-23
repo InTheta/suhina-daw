@@ -71,7 +71,9 @@ impl Workspace {
     fn connection_panel(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>) {
         let title = s.source().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("Unsaved project");
         ui.label(format!("Tab {} · {title}", id.unwrap_or_default()));
-        if !self.access {
+        if self.preview_peak.is_some() {
+            ui.small("Demo session · No live agent access");
+        } else if !self.access {
             ui.small("Editor access off · Enable AI agents in Settings");
         } else if self.pending_connections > 0 {
             ui.small("Waiting for connection approval in the editor");
@@ -80,6 +82,11 @@ impl Workspace {
         }
         if button_if(ui, "Check local MCP", self.access && self.probe.is_none() && self.task.is_none() && id.is_some())
             .on_hover_text("Read this tab and local takes once. No provider call or edits.")
+            .on_disabled_hover_text(if !self.access {
+                "Enable AI agents in Settings to check this project"
+            } else {
+                "Wait for the current check or task to finish"
+            })
             .clicked()
             && let Ok(info) = s.execute("project.info", &json!({}))
         {
@@ -136,15 +143,25 @@ impl Workspace {
         if check_box(ui, "Allow this task", self.consent).clicked() {
             self.consent = !self.consent;
         }
-        let can = ready
-            && self.access
-            && self.probe.is_none()
-            && self.consent
-            && self.task.is_none()
-            && !self.goal.trim().is_empty()
-            && id.is_some()
-            && !s.comparing_mix();
-        if button_if(ui, &format!("Run with {name}"), can).clicked() {
+        let reason = if self.task.is_some() || self.probe.is_some() {
+            Some("Wait for the current check or task to finish")
+        } else if !self.access {
+            Some("Enable AI agents in Settings")
+        } else if !ready {
+            Some("Connect the selected provider first")
+        } else if id.is_none() || s.comparing_mix() {
+            Some("Return to the current project before editing")
+        } else if self.goal.trim().is_empty() {
+            Some("Describe an edit to this project")
+        } else if !self.consent {
+            Some("Select Allow this task to authorize this request")
+        } else {
+            None
+        };
+        let run = button_if(ui, &format!("Run with {name}"), reason.is_none())
+            .on_disabled_hover_text(reason.unwrap_or_default());
+        show_focus(ui, &run);
+        if run.clicked() {
             self.consent = false;
             if let Some(tab) = id {
                 match self.start_task(s, tab, name) {
