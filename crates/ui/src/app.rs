@@ -4041,7 +4041,15 @@ impl App {
             if self.engineer.benchmark.is_some()
                 && let Ok(session) = self.projects.session_mut(None)
             {
-                self.engineer.benchmark_frame(ui.ctx(), session, &mut self.shown);
+                // Finish the clean disposable project in this frame. A plug-in may
+                // otherwise dirty its state before a queued OS close is delivered.
+                if self.engineer.benchmark_frame(ui.ctx(), session, &mut self.shown)
+                    && self.projects.len() == 1
+                    && self.source_editor.is_none()
+                    && self.quitting.is_none()
+                {
+                    self.start_quitting(ui.ctx());
+                }
             }
         }
     }

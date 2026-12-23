@@ -202,8 +202,8 @@ impl Engineer {
         }
     }
 
-    pub(in crate::app) fn benchmark_frame(&mut self, ctx: &Context, s: &mut Session, shown: &mut View) {
-        let Some(mut b) = self.benchmark.take() else { return };
+    pub(in crate::app) fn benchmark_frame(&mut self, ctx: &Context, s: &mut Session, shown: &mut View) -> bool {
+        let Some(mut b) = self.benchmark.take() else { return false };
         let start = b.launched.is_none();
         let mastering = b.view == "mastering";
         if start {
@@ -220,7 +220,7 @@ impl Engineer {
             Ok(None) => {
                 self.benchmark = Some(b);
                 ctx.request_repaint_after(Duration::from_millis(100));
-                return;
+                return false;
             }
             Ok(Some(report)) => report,
             Err(e) => json!({"ok":false, "error":e}),
@@ -230,8 +230,9 @@ impl Engineer {
         }
         if b.launched.is_some() && s.source() == Some(b.project.as_path()) && !s.has_unsaved_changes() {
             let _ = s.execute("transport.stop", &json!({}));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return true;
         }
+        false
     }
 }
 
