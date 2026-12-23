@@ -165,3 +165,24 @@ Live control checks project.list, project.info, the active ID and source before 
 operation. Native connection decisions still apply. Track names, mixer data and clip
 positions may be shared, never source paths or audio. Each task allows up to twelve
 bounded edits. The receipt records successful commands. Partial edits remain undoable.
+
+### Controls and narrow windows
+
+Generation, Agents and Mastering share one transport. Play becomes Pause while
+running. Pause uses transport.stop with return set to here, which also ends an
+active take. Stop follows the editor's normal return behavior. Record uses the
+Arrangement recorder and Undo uses the session history. The main stereo meter
+has a separate bounded region and stacks below the icons in compact windows.
+
+Panes reflow to two columns at 740 available points and three at 1110. The
+page scrolls vertically. Search, refresh, file linking and adding prepared
+audio have icon targets with names and hover hints. Add to arrangement uses
+the same guarded stem import for prepared songs and selected files.
+
+### Client recovery
+
+The native recovery client opens a fresh MCP connection through the installed
+sibling CLI. It lists tabs, reads the active project and checks a supplied
+target before issuing a new project command. No provider runs and no failed
+command is replayed. A dead host-owned stdio handle is separate from this new
+connection. The host must reload its own registration to replace that handle.

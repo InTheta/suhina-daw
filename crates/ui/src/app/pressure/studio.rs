@@ -2,10 +2,77 @@
 //! Staging and Main inserts for the Pressure workspace.
 use super::{BrowserItem, Duration, Receiver, Session, Ui, Value, channel, json, review, song_file};
 use crate::kit::{
-    controls::{button, button_if, check_box, choice_word},
+    controls::{HEIGHT, button, button_if, check_box, choice, choice_word},
+    element::BUTTON,
+    widgets,
     widgets::text_input,
 };
 use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Add,
+    Refresh,
+    Search,
+    Link,
+}
+
+impl Action {
+    pub(super) const WIDTH: f32 = 30.;
+
+    pub(super) fn draw(self, ui: &mut Ui, enabled: bool) -> egui::Response {
+        let (label, hint) = match self {
+            Self::Add => ("Add to arrangement", "Add to arrangement at bar 1, one new track per file, warp off"),
+            Self::Refresh => ("Refresh", "Refresh local takes"),
+            Self::Search => ("Search", "Search Suno songs"),
+            Self::Link => ("Link file", "Show or hide the local audio file path"),
+        };
+        let id = ui.scope_id().with(("source-action", label));
+        let (_, rect) = ui.allocate_space(egui::vec2(Self::WIDTH, 26.));
+        let cell = widgets::cell(ui, rect, enabled);
+        let response = widgets::button_area(&cell, rect, id, label);
+        let el = BUTTON.attribute("kind", "push").response(&response).enter();
+        let painter = cell.painter();
+        let ink = widgets::hover_face(&cell, painter, rect, &el, &response, false, 4.);
+        let stroke = egui::Stroke::new(1.6, ink);
+        let point = |x, y| rect.center() + egui::vec2(x, y);
+        let line = |x, y, u, v| {
+            painter.line_segment([point(x, y), point(u, v)], stroke);
+        };
+        match self {
+            Self::Add => {
+                line(-7., -5., 4., -5.);
+                line(-7., 0., -1., 0.);
+                line(-7., 5., -3., 5.);
+                line(1., 3., 8., 3.);
+                line(4.5, -0.5, 4.5, 6.5);
+            }
+            Self::Refresh => {
+                let arc = (0..=24)
+                    .map(|i| {
+                        let angle = i as f32 * 0.22;
+                        point(5.5 * angle.cos(), 5.5 * angle.sin())
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(arc, stroke));
+                line(0., -2., 4., -4.);
+                line(4., -4., 3., -8.);
+            }
+            Self::Search => {
+                painter.circle_stroke(point(-1.5, -1.5), 4.5, stroke);
+                line(2., 2., 6., 6.);
+            }
+            Self::Link => {
+                for sign in [-1., 1.] {
+                    let points = [(0., -4.), (2., -6.), (5., -6.), (6., -5.), (6., -2.), (3., 1.), (1., 1.)];
+                    painter.add(egui::Shape::line(points.map(|(x, y)| point(sign * x, sign * y)).to_vec(), stroke));
+                }
+                line(-2., 2., 2., -2.);
+            }
+        }
+        response.on_hover_text(hint)
+    }
+}
 
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
 pub(super) enum Page {
@@ -168,7 +235,9 @@ impl Studio {
     pub(super) fn stems(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.strong("Local takes");
-            if button_if(ui, "Refresh", self.pending.is_none()).clicked() || (!self.loaded && self.pending.is_none()) {
+            if Action::Refresh.draw(ui, self.pending.is_none()).on_disabled_hover_text("Request in progress").clicked()
+                || (!self.loaded && self.pending.is_none())
+            {
                 self.loaded = true;
                 self.submit(ui, json!({"op":"studio_files"}));
             }
@@ -177,14 +246,15 @@ impl Studio {
         ui.small("Prepare songs in Suno or generate in Create. Pick one take below.");
         egui::ScrollArea::vertical().id_salt("take-list").max_height(132.).show(ui, |ui| {
             for (name, items) in &self.takes {
-                if choice_word(ui, &format!("{name}  ({})", items.len()), name, self.active == *name).clicked() {
+                if choice(ui, &format!("{name}  ({})", items.len()), self.active == *name).on_hover_text(name).clicked()
+                {
                     self.active = name.clone();
                 }
             }
         });
         ui.separator();
         if let Some(rows) = self.takes.get_mut(&self.active) {
-            ui.strong(&self.active);
+            ui.add(egui::Label::new(egui::RichText::new(&self.active).strong()).truncate()).on_hover_text(&self.active);
             ui.horizontal_wrapped(|ui| {
                 for (label, on) in [("All", true), ("None", false)] {
                     if button(ui, label).clicked() {
@@ -194,18 +264,24 @@ impl Studio {
                     }
                 }
                 let n = rows.iter().filter(|r| r.0).count();
-                if button_if(ui, &format!("Add {n} at bar 1"), n > 0 && n <= 64).clicked() {
+                ui.label(format!("{n} selected"));
+                let reason = if n == 0 { "Select at least one file" } else { "Select up to 64 files at once" };
+                if Action::Add.draw(ui, (1..=64).contains(&n)).on_disabled_hover_text(reason).clicked() {
                     self.add = Some(rows.iter().filter(|r| r.0).map(|r| r.1.clone()).collect());
                     for (selected, _) in rows.iter_mut() {
                         *selected = false;
                     }
                 }
             });
-            ui.small("One new track per file. Check your mix before playback.");
+            ui.small("Bar 1 · One track per file · Warp off");
             egui::ScrollArea::vertical().id_salt("stem-files").show(ui, |ui| {
                 for (index, (selected, item)) in rows.iter_mut().enumerate() {
                     ui.push_id(index, |ui| {
-                        if check_box(ui, &item.name, *selected).clicked() {
+                        let (id, rect) = ui.allocate_space(egui::vec2(ui.available_width(), HEIGHT));
+                        if widgets::check_box(ui, ui.painter(), rect, id, &item.name, *selected)
+                            .on_hover_text(&item.name)
+                            .clicked()
+                        {
                             *selected = !*selected;
                         }
                     });
@@ -268,6 +344,32 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn add_only_checked_files_from_the_active_take() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut studio = Studio::default();
+        let path = std::env::temp_dir().join("drums.wav");
+        let other = std::env::temp_dir().join("bass.wav");
+        let take = "Long title ".repeat(20);
+        studio.receive(&json!({"ok":true,"files":[
+            {"take":take,"path":path},{"take":take,"path":other},{"take":"B","path":other}
+        ],"select":take}));
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(246., 540.))
+            .build_ui_state(|ui, studio: &mut Studio| studio.stems(ui), studio);
+        h.run();
+        assert!(h.get_by_label("Add to arrangement").rect().right() <= 246.);
+        h.get_by_label("All").click();
+        h.run();
+        h.get_by_label("bass.wav").click();
+        h.run();
+        h.get_by_label("Add to arrangement").click();
+        h.run();
+        assert_eq!(h.state().add, Some(vec![super::super::drop::system_file(&path).unwrap()]));
+        assert!(h.state().takes[&take].iter().all(|row| !row.0));
+    }
+
     #[test]
     fn separate_takes_and_filter_effects() {
         let mut st = Studio::default();

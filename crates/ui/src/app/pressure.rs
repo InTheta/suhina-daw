@@ -210,7 +210,7 @@ impl Suno {
                 })
                 .collect();
             if !self.songs.is_empty() {
-                self.message = "Prepare audio, then drag it to a track or refresh Stems for batch import.".into();
+                self.message = "Prepare audio, then add it at bar 1 or drag its title to a track.".into();
             }
         } else if let Some(path) = v["path"].as_str()
             && let Some(song) = self.songs.iter_mut().find(|s| v["id"].as_str() == Some(&s.id))
@@ -264,19 +264,24 @@ impl Suno {
         self.waiting = None;
     }
 
-    fn draw(&mut self, ui: &mut Ui, drag: &mut Option<Vec<BrowserItem>>) {
-        use crate::kit::controls::button_if;
+    fn draw(&mut self, ui: &mut Ui, drag: &mut Option<Vec<BrowserItem>>, add: &mut Option<Vec<BrowserItem>>) {
+        use crate::kit::{controls::button_if, widgets::text_input};
+        use studio::Action;
         self.poll(ui.ctx());
         ui.small("Uses Codex OAuth. No project data is sent or credits spent.");
         ui.horizontal(|ui| {
-            let response = ui.add(
+            ui.spacing_mut().item_spacing.x = 5.;
+            let width = (ui.available_width() - Action::WIDTH - 9.).max(24.);
+            let response = text_input(
+                ui,
                 egui::TextEdit::singleline(&mut self.query)
                     .hint_text("Search songs")
                     .char_limit(200)
-                    .desired_width((ui.available_width() - 70.).max(48.)),
+                    .desired_width(width),
             );
             let ready = self.waiting.is_none() && !self.query.trim().is_empty();
-            if button_if(ui, "Search", ready).clicked()
+            let reason = if self.waiting.is_some() { "Request in progress" } else { "Enter a song title" };
+            if Action::Search.draw(ui, ready).on_disabled_hover_text(reason).clicked()
                 || (ready && response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
                 self.request(ui, json!({"op":"suno_library","query":self.query.trim()}));
@@ -319,6 +324,12 @@ impl Suno {
                         ui.label(&song.title);
                     }
                     ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.;
+                        if let Some(item) = &song.item
+                            && Action::Add.draw(ui, true).clicked()
+                        {
+                            *add = Some(vec![item.clone()]);
+                        }
                         if !self.group.trim().is_empty()
                             && button_if(ui, "Load stems", self.waiting.is_none()).clicked()
                         {
@@ -327,12 +338,17 @@ impl Suno {
                         if song.item.is_none() && button_if(ui, "Prepare", self.waiting.is_none()).clicked() {
                             prepare = Some(song.id.clone());
                         }
-                        if button_if(ui, "Link file", self.waiting.is_none()).clicked() {
-                            song.link = Some(String::new());
+                        if Action::Link
+                            .draw(ui, self.waiting.is_none())
+                            .on_disabled_hover_text("Request in progress")
+                            .clicked()
+                        {
+                            song.link = if song.link.is_some() { None } else { Some(String::new()) };
                         }
                     });
                     if let Some(text) = &mut song.link {
-                        ui.add(
+                        text_input(
+                            ui,
                             egui::TextEdit::singleline(text).hint_text("Paste full audio file path").char_limit(4096),
                         );
                         if button_if(ui, "Use file", !text.trim().is_empty()).clicked() {
@@ -341,7 +357,8 @@ impl Suno {
                             {
                                 song.item = Some(item);
                                 song.link = None;
-                                self.message = "Linked for this list. Drag the title onto a track.".into();
+                                self.message =
+                                    "Linked for this list. Add at bar 1 or drag the title onto a track.".into();
                             } else {
                                 self.message = "Choose an existing audio file with its full path.".into();
                             }
@@ -790,7 +807,7 @@ impl Engineer {
                 self.studio.tabs(ui, s.comparing_mix());
                 self.suno.poll(ui.ctx());
                 match self.studio.page {
-                    Page::Suno => return self.suno.draw(ui, drag),
+                    Page::Suno => return self.suno.draw(ui, drag, &mut self.studio.add),
                     Page::Stems | Page::Create | Page::Master => return self.studio.draw(ui, s),
                     Page::Agents => {}
                 }
@@ -947,10 +964,17 @@ mod suno_tests {
         let path = std::env::temp_dir().join("drag.wav");
         panel.receive_songs(&json!({"ok":true,"songs":[{"title":"Orbit","id":"test","path":path}]}));
         let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(314., 640.)).build_ui_state(
-            |ui, state: &mut (Suno, Option<Vec<BrowserItem>>)| state.0.draw(ui, &mut state.1),
-            (panel, None),
+            |ui, state: &mut (Suno, Option<Vec<BrowserItem>>, studio::Studio)| {
+                state.0.draw(ui, &mut state.1, &mut state.2.add);
+            },
+            (panel, None, studio::Studio::default()),
         );
         h.run();
+        assert!(h.get_by_label("Search").rect().right() <= 314.);
+        h.get_by_label("Add to arrangement").click();
+        h.run();
+        assert_eq!(h.state().2.add, Some(vec![drop::system_file(&path).unwrap()]));
+        assert!(h.state().1.is_none());
         let at = h.get_by_label("Drag  ·  Orbit").rect().center();
         h.hover_at(at);
         h.step();

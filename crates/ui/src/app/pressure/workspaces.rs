@@ -7,7 +7,7 @@ use crate::kit::{
 };
 use suhina_engine::model::TrackId;
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 enum View {
     #[default]
     Arrangement,
@@ -180,30 +180,49 @@ fn meter(ui: &mut Ui, fraction: f32) {
     active.max.x = rect.min.x + rect.width() * fraction.clamp(0., 1.);
     ui.painter().rect_filled(active, 2., ui.visuals().selection.bg_fill);
 }
-fn strip(ui: &mut Ui, s: &mut Session, workspace: &mut Workspace) -> bool {
-    let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        for (text, cmd) in [("Play", "transport.play"), ("Stop", "transport.stop"), ("Undo", "edit.undo")] {
-            if button(ui, text).clicked() {
-                match s.execute(cmd, &json!({})) {
-                    Ok(_) => {
-                        workspace.notice.clear();
-                        changed = true
-                    }
-                    Err(e) => workspace.notice = e.to_string(),
-                }
-            }
-        }
-        ui.label(&workspace.notice);
-        if let Ok(m) = s.execute("mixer.levels", &json!({})) {
-            let db = level(&m["main"]["peak_db"]);
-            ui.label(format!("Main peak   {db:.1} dBFS"));
-            meter(ui, ((db + 60.) / 60.) as f32);
-        }
-    });
-    ui.separator();
-    changed
+mod transport;
+use transport::strip;
+fn workspace_columns(width: f32) -> usize {
+    // Each pane needs room for its input fields, action row and gutter.
+    (width / 370.).floor().clamp(1., 3.) as usize
 }
+
+fn workspace_sections(ui: &mut Ui, view: View, mut draw: impl FnMut(&mut Ui, usize)) {
+    let height = ui.available_height().max(320.);
+    let layout = egui::Layout::top_down(egui::Align::Min);
+    ui.with_layout(layout, |ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
+        egui::ScrollArea::vertical().id_salt(("studio-page", view)).auto_shrink([false, false]).show(ui, |ui| {
+            let columns = workspace_columns(ui.available_width());
+            for first in (0..3).step_by(columns) {
+                if first > 0 {
+                    ui.separator();
+                }
+                let count = columns.min(3 - first);
+                let gap = ui.spacing().item_spacing.x;
+                let width = ui.available_width();
+                let pane = ((width - gap * (count - 1) as f32) / count as f32).max(1.);
+                let origin = ui.available_rect_before_wrap().min;
+                let mut used = 0_f32;
+                for offset in 0..count {
+                    let section = first + offset;
+                    let pos = origin + egui::vec2(offset as f32 * (pane + gap), 0.);
+                    // Bound nested lists to one viewport, but let forms grow the page vertically.
+                    let rect = egui::Rect::from_min_size(pos, egui::vec2(pane, height));
+                    let mut child =
+                        ui.new_child(egui::UiBuilder::new().id_salt((view, section)).layout(layout).max_rect(rect));
+                    // Only oversized single controls (e.g. a long file name) need local horizontal scrolling.
+                    egui::ScrollArea::horizontal().auto_shrink([false, true]).show(&mut child, |ui| {
+                        draw(ui, section);
+                    });
+                    used = used.max(child.min_rect().height());
+                }
+                ui.allocate_space(egui::vec2(width, used));
+            }
+        });
+    });
+}
+
 impl Engineer {
     pub(in crate::app) fn consume_task(&mut self, key: &str, active: Option<u32>) -> bool {
         let w = &mut self.workspace;
@@ -226,35 +245,49 @@ impl Engineer {
         }
         self.workspace.receive(ui);
         egui::Panel::top("studio-nav").exact_size(34.).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.strong("Pressure Studio");
-                ui.separator();
-                for (page, title) in [
-                    (View::Arrangement, "Arrangement"),
-                    (View::Generation, "Generation"),
-                    (View::Agents, "Agents"),
-                    (View::Mastering, "Mastering"),
-                ] {
-                    if choice_word(ui, title, title, self.workspace.view == page).clicked() {
-                        if visible(ui.ctx()) {
-                            toggle(ui.ctx());
-                        }
-                        self.workspace.view = page;
-                        self.workspace.consent = false;
-                        if page == View::Mastering {
-                            self.studio.refresh_plugins = true;
-                            self.studio.filter.clear();
+            ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
+            egui::ScrollArea::horizontal().id_salt("studio-tabs").show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if ui.available_width() >= 560. {
+                        ui.strong("Pressure Studio");
+                        ui.separator();
+                    }
+                    for (page, title) in [
+                        (View::Arrangement, "Arrangement"),
+                        (View::Generation, "Generation"),
+                        (View::Agents, "Agents"),
+                        (View::Mastering, "Mastering"),
+                    ] {
+                        if choice_word(ui, title, title, self.workspace.view == page).clicked() {
+                            if visible(ui.ctx()) {
+                                toggle(ui.ctx());
+                            }
+                            self.workspace.view = page;
+                            self.workspace.consent = false;
+                            if page == View::Mastering {
+                                self.studio.refresh_plugins = true;
+                                self.studio.filter.clear();
+                            }
                         }
                     }
-                }
-                if self.workspace.task.is_some() {
-                    ui.label("MCP active");
-                }
-                if ui.available_width() > 280. {
-                    ui.separator();
-                    ui.small(timing);
-                    ui.strong(project);
-                }
+                    if self.workspace.task.is_some() {
+                        ui.label("MCP active");
+                    }
+                    if ui.available_width() > 180. {
+                        ui.separator();
+                        ui.small(timing);
+                        let rect = ui.available_rect_before_wrap();
+                        crate::kit::widgets::text_in(
+                            ui.painter(),
+                            rect,
+                            egui::Align2::LEFT_CENTER,
+                            project,
+                            crate::kit::theme::ui_font(crate::kit::theme::TEXT),
+                            ui.visuals().strong_text_color(),
+                        );
+                        ui.allocate_rect(rect, egui::Sense::hover()).on_hover_text(project);
+                    }
+                });
             })
         });
     }
@@ -280,68 +313,67 @@ impl Engineer {
             return changed;
         }
         ui.add_space(6.);
-        let room = ui.available_height();
-        egui::ScrollArea::horizontal().id_salt("workspace-width").show(ui, |ui| {
-            ui.set_width(ui.available_width().max(1000.));
-            ui.set_height((room - 12.).max(240.));
-            ui.columns(3, |cols| {
-                let [left, middle, right] = cols else { return };
-                match self.workspace.view {
-                    View::Generation => {
-                        left.heading("Suno library");
-                        self.suno.draw(left, drag);
-                        middle.heading("Stem import");
-                        self.studio.stems(middle);
-                        right.heading("Create audio");
-                        self.studio.create(right);
-                    }
-                    View::Agents => {
-                        left.heading("Agent connection");
-                        let before = self.provider;
-                        self.providers(left);
-                        if before != self.provider {
-                            self.workspace.consent = false;
-                        }
-                        let name = PROVIDERS.get(self.provider).copied().unwrap_or("Codex");
-                        let ready = self
-                            .status
-                            .as_ref()
-                            .is_some_and(|v| v[name].as_str().is_some_and(|t| t.starts_with("Connected")));
-                        let w = &mut self.workspace;
-                        w.control(left, s, id, name, ready);
-                        middle.heading("Project tracks");
-                        if let Ok(tracks) = s.execute("project.tracks", &json!({})) {
-                            egui::ScrollArea::vertical().id_salt("studio-tracks").show(middle, |ui| {
-                                for track in tracks.as_array().into_iter().flatten() {
-                                    ui.strong(format!(
-                                        "{}   {}",
-                                        track["id"],
-                                        track["name"].as_str().unwrap_or("Track")
-                                    ));
-                                    ui.small(format!(
-                                        "{:.1} dB   /   {} clips   {} {}",
-                                        track["volume_db"].as_f64().unwrap_or(-150.),
-                                        track["arrangement_clips"],
-                                        if track["mute"] == true { "Muted" } else { "" },
-                                        if track["solo"] == true { "Solo" } else { "" }
-                                    ));
-                                    ui.separator();
-                                }
-                            });
-                        }
-                        right.heading("Mix review");
-                        changed |= self.mix_review(right, s, self.identity, false);
-                    }
-                    View::Mastering => {
-                        self.workspace.chain(left, s, &mut self.studio);
-                        self.workspace.parameters(middle, s, &mut self.studio);
-                        right.heading("Plug-in library");
-                        self.health.draw(right);
-                        self.studio.hosted(right, TrackId::MAIN.0);
-                    }
-                    View::Arrangement => {}
+        let view = self.workspace.view;
+        workspace_sections(ui, view, |ui, section| match (view, section) {
+            (View::Generation, 0) => {
+                ui.heading("Suno library");
+                self.suno.draw(ui, drag, &mut self.studio.add);
+            }
+            (View::Generation, 1) => {
+                ui.heading("Stem import");
+                self.studio.stems(ui);
+            }
+            (View::Generation, 2) => {
+                ui.heading("Create audio");
+                self.studio.create(ui);
+            }
+            (View::Agents, 0) => {
+                ui.heading("Agent connection");
+                let before = self.provider;
+                self.providers(ui);
+                if before != self.provider {
+                    self.workspace.consent = false;
                 }
-            });
+                let name = PROVIDERS.get(self.provider).copied().unwrap_or("Codex");
+                let ready =
+                    self.status.as_ref().is_some_and(|v| v[name].as_str().is_some_and(|t| t.starts_with("Connected")));
+                let w = &mut self.workspace;
+                w.control(ui, s, id, name, ready);
+            }
+            (View::Agents, 1) => {
+                ui.heading("Project tracks");
+                if let Ok(tracks) = s.execute("project.tracks", &json!({})) {
+                    egui::ScrollArea::vertical().id_salt("studio-tracks").show(ui, |ui| {
+                        for track in tracks.as_array().into_iter().flatten() {
+                            ui.strong(format!("{}   {}", track["id"], track["name"].as_str().unwrap_or("Track")));
+                            ui.small(format!(
+                                "{:.1} dB   /   {} clips   {} {}",
+                                track["volume_db"].as_f64().unwrap_or(-150.),
+                                track["arrangement_clips"],
+                                if track["mute"] == true { "Muted" } else { "" },
+                                if track["solo"] == true { "Solo" } else { "" }
+                            ));
+                            ui.separator();
+                        }
+                    });
+                }
+            }
+            (View::Agents, 2) => {
+                ui.heading("Mix review");
+                changed |= self.mix_review(ui, s, self.identity, false);
+            }
+            (View::Mastering, 0) => {
+                self.workspace.chain(ui, s, &mut self.studio);
+            }
+            (View::Mastering, 1) => {
+                self.workspace.parameters(ui, s, &mut self.studio);
+            }
+            (View::Mastering, 2) => {
+                ui.heading("Plug-in library");
+                self.health.draw(ui);
+                self.studio.hosted(ui, TrackId::MAIN.0);
+            }
+            _ => {}
         });
         changed
     }
