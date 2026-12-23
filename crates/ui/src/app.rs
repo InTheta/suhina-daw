@@ -4443,6 +4443,7 @@ impl App {
             self.engineer.show_arrangement();
         }
         if self.session().is_some() {
+            self.engineer.connection_state(self.settings.agents, self.agent_asks.len(), self.agents.len());
             self.engineer.navigation(ui, &project_info, &timing);
         }
         // Surface a remote audition, but let an explicit panel close restore Current.

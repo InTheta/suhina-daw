@@ -298,7 +298,7 @@ fn studio_agent_controls_only_the_target_over_mcp() {
     let scope = folder.join("scope.json");
     std::fs::write(
         &scope,
-        json!({"live":true,"task_key":"test-only","project":id.0,"identity":info["project_id"],"source":info["source"]}).to_string(),
+        json!({"live":true,"task_key":"test-only","project":id.0,"editor":info["editor_instance"],"identity":info["project_id"],"source":info["source"]}).to_string(),
     )
     .unwrap();
     let mut child = Command::new(folder.join("pressure-runtime.exe"))

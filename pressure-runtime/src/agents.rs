@@ -96,6 +96,9 @@ impl Session {
             json!([{"name":"current_mix","description":"Frozen meter capture. No audio.","inputSchema":empty}])
         }
     }
+    fn target(&self) -> V {
+        json!({"project":self.scope["project"],"identity":self.scope["identity"],"source":self.scope["source"],"editor":self.scope["editor"]})
+    }
     fn check(&mut self) -> R<V> {
         if self.failed || !self.base.join("scope.json").exists() {
             return Err("Session closed".into());
@@ -118,7 +121,9 @@ impl Session {
             return Err("Target changed".into());
         }
         let info = peer.call("command_run", json!({"id":"project.info","project":project,"params":{}}))?;
-        if info["project_id"].is_null()
+        if !info["editor_instance"].is_string()
+            || info["editor_instance"] != self.scope["editor"]
+            || info["project_id"].is_null()
             || info["project_id"] != self.scope["identity"]
             || info["source"] != self.scope["source"]
         {
@@ -127,10 +132,11 @@ impl Session {
         Ok(info)
     }
     fn execute(&mut self, id: &str, params: &V) -> R<V> {
-        self.peer
-            .as_mut()
-            .ok_or("No MCP")?
-            .call("command_run", json!({"project":self.scope["project"],"id":id,"params":params}))
+        let target = self.target();
+        self.peer.as_mut().ok_or("No MCP")?.call(
+            "command_run",
+            json!({"expected_target":target,"project":self.scope["project"],"id":id,"params":params}),
+        )
     }
     pub fn call(&mut self, name: &str, a: &V) -> R<V> {
         if !self.live() && name == "current_mix" {
@@ -299,7 +305,7 @@ pub fn ask(v: &V, live: bool) -> R<V> {
     let dir = tempfile::tempdir()?;
     let base = dir.path();
     let capture = Uuid::new_v4().to_string();
-    let scope = json!({"live":live,"task_key":v["task_key"],"project":v["project"],"identity":v["identity"],"source":v["source"],"main":v["main"],"capture":{"capture_id":capture,"tracks":v["tracks"],"sample_peak":v["sample_peak"]}});
+    let scope = json!({"live":live,"editor":v["editor"],"task_key":v["task_key"],"project":v["project"],"identity":v["identity"],"source":v["source"],"main":v["main"],"capture":{"capture_id":capture,"tracks":v["tracks"],"sample_peak":v["sample_peak"]}});
     fs::write(base.join("scope.json"), serde_json::to_vec(&scope)?)?;
     let result = provider(name, base, live, &request.chars().take(1500).collect::<String>());
     let read = base.join("read").exists();

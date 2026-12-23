@@ -761,6 +761,15 @@ fn list(_: &mut Session, _: &Value) -> Result<Value, CommandError> {
     ))
 }
 
+/// A lifetime discriminator, never an authorization credential or project data.
+fn editor_instance() -> &'static str {
+    static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    INSTANCE.get_or_init(|| {
+        let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        format!("{}-{}", std::process::id(), start.as_nanos())
+    })
+}
+
 fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let p = session.project();
     let arrangement_clips: usize = p.arrangement.lanes.iter().map(|l| l.clips.len()).sum();
@@ -769,6 +778,7 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let last_keys = last.as_ref().map(|(keys, _)| keys.clone()).unwrap_or_default();
     Ok(json!({
         "project_id": session.identity,
+        "editor_instance": editor_instance(),
         "source": session.source().map(|s| s.display().to_string()),
         "unsaved_changes": session.has_unsaved_changes(),
         "tempo_bpm": p.transport.tempo_bpm,

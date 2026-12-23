@@ -92,6 +92,7 @@ fn direct_and_batch_exports_leave_the_window_available_while_the_worker_waits() 
             } else {
                 server
                     .command_run(Parameters(RunParams {
+                        expected_target: None,
                         id: "project.export".into(),
                         params: Some(json!({"path": output})),
                         project: None,

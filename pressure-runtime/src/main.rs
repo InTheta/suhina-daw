@@ -163,6 +163,7 @@ fn dispatch(v: &V) -> R<V> {
         "status" => Ok(
             json!({"Codex":status("Codex").unwrap_or("Check Codex login"),"Claude Code":status("Claude Code").unwrap_or("Check Claude login"),"OpenRouter":status("OpenRouter").unwrap_or("Set OpenRouter key")}),
         ),
+        "connection_probe" => recover::probe(v),
         "control" => agents::ask(v, true),
         "" | "review" => agents::ask(v, false),
         _ => library::dispatch(v),
