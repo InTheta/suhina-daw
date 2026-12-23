@@ -88,7 +88,13 @@ fn command(path: &Path) -> Command {
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     c
 }
-fn run(mut c: Command, text: &str, secs: u64) -> R<String> {
+fn run(c: Command, text: &str, secs: u64) -> R<String> {
+    run_until(c, text, secs, || false)
+}
+fn run_until(mut c: Command, text: &str, secs: u64, cancelled: impl Fn() -> bool) -> R<String> {
+    if cancelled() {
+        return Err("Task cancelled".into());
+    }
     let mut child = c.spawn()?;
     if let Some(mut input) = child.stdin.take() {
         input.write_all(text.as_bytes())?;
@@ -106,7 +112,7 @@ fn run(mut c: Command, text: &str, secs: u64) -> R<String> {
             }
             return Ok(task.join().map_err(|_| "Output failed")??);
         }
-        if start.elapsed() > Duration::from_secs(secs) {
+        if cancelled() || start.elapsed() > Duration::from_secs(secs) {
             let _ = child.kill();
             let _ = child.wait();
             return Err("Provider timeout".into());
@@ -197,10 +203,12 @@ fn main() -> R<()> {
         None => {
             let v: V = serde_json::from_reader(io::stdin().take(4_000_000))?;
             let result = dispatch(&v).unwrap_or_else(|e| {
+                if v["op"] == "control" {
+                    return json!({"ok":false,"status":"failed","actions":"","receipts":[],"message":"Control interrupted. Inspect the project before repeating any edits.","request_id":v["request_id"],"project":v["project"],"provider":v["provider"]});
+                }
                 let msg = match v["op"].as_str() {
                     Some("studio_lyria") if key().is_err() => "Set your OpenRouter key before generating.",
                     Some("studio_lyria") => "No verified audio. Check OpenRouter usage before retrying.",
-                    Some("control") => "Control interrupted. Inspect the project before repeating any edits.",
                     Some(op) if op.starts_with("suno") || op == "studio_group" => {
                         "Suno request failed. Check sign-in, permissions and source IDs."
                     }
