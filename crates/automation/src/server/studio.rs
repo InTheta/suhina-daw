@@ -5,6 +5,7 @@
 use super::*;
 use crate::attach::StudioHost;
 
+mod browser;
 mod generation;
 
 pub(super) fn commands() -> Vec<Value> {
@@ -20,6 +21,23 @@ pub(super) fn commands() -> Vec<Value> {
             json!([]),
         ),
         ("studio.workspace", "Show a Studio workspace.", "change", json!({"view":view}), json!(["view"])),
+        (
+            "studio.browse",
+            "Filter the Studio take browser by text, category and source.",
+            "change",
+            json!({"query":{"type":"string","maxLength":200},"kind":{"type":"string","enum":["all","stems","tracks"]},
+                "source":{"type":"string","enum":["all","Suno","Lyria","Local"]}}),
+            json!([]),
+        ),
+        (
+            "studio.collect",
+            "Collect local WAV or MP3 files from the active project's readable folders into the Studio library. Check studio.state for completion before selecting files.",
+            "change",
+            json!({"kind":{"type":"string","enum":["stems","tracks"]},"name":{"type":"string","maxLength":80},
+                "paths":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,
+                    "items":{"type":"string","description":"Absolute path to a WAV or MP3 under the active project or a granted browser library folder."}}}),
+            json!(["kind", "paths"]),
+        ),
         (
             "studio.refresh",
             "Refresh the local take library. Read studio.state for results.",
@@ -84,6 +102,7 @@ fn valid(id: &str, p: &Value) -> bool {
     let single = fields.len() == 1;
     match id {
         "studio.state" | "studio.refresh" | "studio.stop" => fields.is_empty(),
+        "studio.collect" | "studio.browse" => browser::valid(id, p),
         "studio.workspace" => {
             single && matches!(p["view"].as_str(), Some("arrangement" | "generation" | "agents" | "mastering"))
         }
@@ -139,6 +158,10 @@ pub(super) fn dispatch(host: &mut dyn StudioHost, p: RunParams) -> Result<Value,
     }
     if !valid(&p.id, &params) {
         return Err("Unknown Studio command or invalid parameters. Read command_list with filter studio.".into());
+    }
+    if p.id == "studio.collect" {
+        let workspace = Files::PerProject.workspace(projects, target);
+        params["paths"] = browser::resolve(&workspace, &params["paths"])?;
     }
     host.studio_command(p.project, &p.id, &params)
 }
