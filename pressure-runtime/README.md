@@ -32,6 +32,11 @@ The Studio launcher sets PRESSURE_REAL_APPDATA to the user's normal profile befo
 
 ## Upstream checks
 
+Upstream [#1909](https://github.com/suhina-daw/suhina-daw/pull/1909) supplies the Launcher and Arrangement switch.
+Pressure defaults to icons. Select Text in Settings → Appearance → Window → View switch for the upstream default.
+Keep the shared control, both serialized choices and the round-trip test when updating. The separate Pressure
+workspace selector still opens Generation, Agents and Mastering. Neither preference changes a project file.
+
 For a new upstream revision merge next on an isolated branch. Run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings,
 cargo test --workspace --no-fail-fast, cargo deny check and the documentation checks. Repeat lint, deny and tests for this separate workspace.
 For a packaged Windows build also run the following integration tests.
