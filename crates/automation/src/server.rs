@@ -109,6 +109,9 @@ pub struct ListParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunParams {
+    /// Optional Studio target from a fresh editor read. Checked inside the same job as the command.
+    #[serde(default)]
+    pub expected_target: Option<Value>,
     /// Command id from command_list, e.g. `track.setPan`.
     pub id: String,
     /// Command parameters as a JSON object, e.g. `{"track": "Bass", "pan": -1}`.
@@ -429,6 +432,9 @@ impl SuhinaMcp {
         if p.id == "project.export"
             && let Host::App(app) = &self.host
         {
+            if p.expected_target.is_some() {
+                return Err("Scoped recovery cannot export across frames".into());
+            }
             let mut request = ExportRequest {
                 target: p.project.map(ProjectId),
                 params: p.params.unwrap_or_else(|| json!({})),
@@ -444,7 +450,13 @@ impl SuhinaMcp {
         let output = self.audio_output;
         let files = self.files();
         let target = p.project.map(ProjectId);
-        self.with_projects(move |projects| run_step(projects, &files, target, output, &p.id, p.params)).await
+        self.with_projects(move |projects| {
+            if let Some(expected) = p.expected_target {
+                check_target(projects, target, &expected)?;
+            }
+            run_step(projects, &files, target, output, &p.id, p.params)
+        })
+        .await
     }
 
     #[tool(
@@ -460,7 +472,15 @@ impl SuhinaMcp {
             let mut failed = false;
             for step in p.steps {
                 let id = step.id.clone();
-                match self.run_command(RunParams { id: step.id, params: step.params, project: p.project }).await {
+                match self
+                    .run_command(RunParams {
+                        expected_target: None,
+                        id: step.id,
+                        params: step.params,
+                        project: p.project,
+                    })
+                    .await
+                {
                     Ok(value) => results.push(json!({ "id": id, "ok": true, "result": value })),
                     Err(error) => {
                         failed = true;
@@ -684,6 +704,34 @@ fn history_disk_refusal(projects: &mut Projects, target: Option<ProjectId>, id: 
         "{id} would change {} in the user's library; agents cannot change library files (the user can run this step)",
         path.display()
     ))
+}
+
+fn check_target(projects: &mut Projects, target: Option<ProjectId>, expected: &Value) -> Result<(), String> {
+    let id = target.filter(|_| projects.active() == target).ok_or("Active project changed")?;
+    let info = projects.execute_in(target, "project.info", &json!({})).map_err(String::from)?;
+    let current =
+        json!({"project":id.0,"identity":info["project_id"],"source":info["source"],"editor":info["editor_instance"]});
+    if expected != &current || !current["editor"].is_string() {
+        return Err("Stale editor or project target. Read project.list and project.info again.".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn guarded_dispatch_rejects_restarted_editor_and_switched_project() {
+    let mut projects = Projects::new();
+    let id = projects.add(suhina_session::Session::new(suhina_session::blank_project()), None).unwrap();
+    let info = projects.execute("project.info", &json!({})).unwrap();
+    let target =
+        json!({"project":id.0,"identity":info["project_id"],"source":info["source"],"editor":info["editor_instance"]});
+    assert!(check_target(&mut projects, Some(id), &target).is_ok());
+    for field in ["editor", "identity", "project", "source"] {
+        let mut old = target.clone();
+        old[field] = json!("other");
+        assert!(check_target(&mut projects, Some(id), &old).is_err());
+    }
+    projects.add(suhina_session::Session::new(suhina_session::blank_project()), None).unwrap();
+    assert!(check_target(&mut projects, Some(id), &target).is_err());
 }
 
 /// One step of `command_run` or `command_batch`, on the projects, once the agent may run it:
@@ -1038,6 +1086,7 @@ mod history_disk_tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let run = |id: &str| {
             runtime.block_on(server.command_run(Parameters(RunParams {
+                expected_target: None,
                 id: id.into(),
                 params: Some(json!({})),
                 project: None,
