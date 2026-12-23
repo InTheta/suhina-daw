@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Transport and Main output shared by the full Studio workspaces.
+use super::super::studio::show_focus;
 use super::{Session, Ui, Workspace, json};
 use crate::kit::{
     element, meter,
@@ -11,10 +12,15 @@ use egui::{Id, Rect, Shape, Stroke, vec2};
 
 const BUTTON: egui::Vec2 = egui::Vec2::new(30., 26.);
 
-fn icon(ui: &mut Ui, kind: &'static str, label: &str, tip: &str) -> bool {
-    let (id, rect) = ui.allocate_space(BUTTON);
-    let response = widgets::button_area(ui, rect, id, label).on_hover_text(tip);
+fn icon(ui: &mut Ui, kind: &'static str, label: &str, tip: &str, disabled: Option<&str>) -> bool {
     let running = kind == "pause";
+    let id = ui.scope_id().with(("studio-transport", if running { "play" } else { kind }));
+    let (_, rect) = ui.allocate_space(BUTTON);
+    let cell = widgets::cell(ui, rect, disabled.is_none());
+    let ui = &cell;
+    let response = widgets::button_area(ui, rect, id, label)
+        .on_hover_text(tip)
+        .on_disabled_hover_text(disabled.unwrap_or_default());
     let style = element::BUTTON
         .id(if running { "play" } else { kind })
         .attribute("kind", if running { "play" } else { kind })
@@ -46,11 +52,19 @@ fn icon(ui: &mut Ui, kind: &'static str, label: &str, tip: &str) -> bool {
             ));
         }
     }
+    drop(style);
+    show_focus(ui, &response);
     response.clicked()
 }
 
-fn main_peak(ui: &mut Ui, session: &Session, actions: &mut Vec<Action>) {
-    let level = session.player().map(|player| player.meter_monitor().main()).unwrap_or_default();
+fn main_peak(ui: &mut Ui, session: &Session, preview: Option<f32>, actions: &mut Vec<Action>) {
+    let mut level = session.player().map(|player| player.meter_monitor().main()).unwrap_or_default();
+    if let Some(peak) = preview.filter(|v| v.is_finite()) {
+        let peak = peak.max(0.);
+        level.peak = [peak, peak * 0.92];
+        level.rms = [peak * 0.55, peak * 0.49];
+        level.clipped = peak > 1.;
+    }
     let db = 20. * f64::from(level.peak[0].max(level.peak[1])).log10();
     let value = if db.is_finite() { format!("{db:.1}") } else { "−∞".into() };
     ui.label(format!("Main peak  {value} dBFS"));
@@ -58,44 +72,72 @@ fn main_peak(ui: &mut Ui, session: &Session, actions: &mut Vec<Action>) {
     if width >= 32. {
         let (rect, _) = ui.allocate_exact_size(vec2(width, meter::WIDTH), egui::Sense::hover());
         meter::show(ui, ui.painter(), rect, "Main", meter::Source::Main, &level, actions);
+        if let Some(response) = ui.ctx().read_response(Id::unique(("meter", meter::Source::Main))) {
+            show_focus(ui, &response);
+        }
     }
 }
 
 pub(super) fn strip(ui: &mut Ui, s: &mut Session, workspace: &mut Workspace) -> bool {
     let mut actions = Vec::new();
-    let stacked = ui.available_width() < 390.;
+    let recording = s.records_arrangement();
+    let stacked = ui.available_width() < if recording { 490. } else { 390. };
+    let offline = s.player().is_none().then_some("Connect an audio output to use the transport");
+    let comparing = s.comparing_mix() || s.arrangement_versions().1.is_some();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.;
         if s.player().is_some_and(|player| player.monitor().running()) {
-            if icon(ui, "pause", "Pause", "Pause here and end any recording") {
+            if icon(ui, "pause", "Pause", "Pause here and end any recording", None) {
                 actions.push(Action::new("transport.stop", json!({"return": "here"})));
             }
-        } else if icon(ui, "play", "Play", "Play from the start marker") {
+        } else if icon(ui, "play", "Play", "Play from the start marker", offline) {
             actions.push(Action::new("transport.play", json!({})));
         }
-        if icon(ui, "stop", "Stop", "Stop and return to the start marker") {
+        if icon(ui, "stop", "Stop", "Stop and return to the start marker", offline) {
             actions.push(Action::new("transport.stop", json!({})));
         }
         let (_, rect) = ui.allocate_space(BUTTON);
-        let recording = s.records_arrangement();
-        crate::session::record_controls::record_button(ui, ui.painter(), rect, recording, &mut actions);
+        let record_disabled = if recording {
+            None
+        } else if comparing {
+            Some("Return to the current version before recording")
+        } else if offline.is_some() {
+            offline
+        } else if s.armed().is_empty() {
+            Some("Arm an audio or note track in Arrangement first")
+        } else {
+            None
+        };
+        let cell = widgets::cell(ui, rect, record_disabled.is_none());
+        crate::session::record_controls::record_button(&cell, cell.painter(), rect, recording, &mut actions);
         if let Some(response) = ui.ctx().read_response(Id::unique("record")) {
-            response.on_hover_text(if recording {
+            show_focus(ui, &response);
+            response.on_disabled_hover_text(record_disabled.unwrap_or_default()).on_hover_text(if recording {
                 "Stop recording"
             } else {
                 "Record armed tracks into the arrangement"
             });
         }
-        if icon(ui, "undo", "Undo", "Undo the last edit") {
+        let undo_disabled = if comparing {
+            Some("Return to the current version before editing")
+        } else if s.is_recording() || recording {
+            Some("Finish the take before undoing an edit")
+        } else {
+            (!s.can_undo()).then_some("No edits to undo")
+        };
+        if icon(ui, "undo", "Undo", "Undo the last edit", undo_disabled) {
             actions.push(Action::new("edit.undo", json!({})));
+        }
+        if recording {
+            ui.strong("Recording");
         }
         if !stacked {
             ui.add_space(10.);
-            main_peak(ui, s, &mut actions);
+            main_peak(ui, s, workspace.preview_peak, &mut actions);
         }
     });
     if stacked {
-        ui.horizontal(|ui| main_peak(ui, s, &mut actions));
+        ui.horizontal(|ui| main_peak(ui, s, workspace.preview_peak, &mut actions));
     }
     let mut changed = false;
     for action in actions {
@@ -117,11 +159,48 @@ pub(super) fn strip(ui: &mut Ui, s: &mut Session, workspace: &mut Workspace) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    #[test]
+    fn keyboard_recording_keeps_stop_available_and_disables_undo() {
+        use suhina_engine::{AudioPool, Renderer};
+        let project = crate::demo::demo_project();
+        let mut renderer = Renderer::stopped(&project, &AudioPool::new(), 48_000, suhina_session::devices()).unwrap();
+        let mut session = Session::new(project);
+        session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+        let mut h = Harness::builder().allow_missing_glyphs().with_size(vec2(310., 160.)).build_ui_state(
+            |ui, (session, workspace): &mut (Session, Workspace)| {
+                strip(ui, session, workspace);
+            },
+            (session, Workspace::default()),
+        );
+        h.run();
+        assert!(h.get_by_label("Record into the arrangement").accesskit_node().is_disabled());
+        h.state_mut().0.execute("track.setArm", &json!({"track":3,"armed":true})).unwrap();
+        h.run();
+        h.get_by_label("Stop").focus();
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(h.get_by_label("Record into the arrangement").is_focused());
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().0.records_arrangement());
+        assert!(h.get_by_label("Stop recording").is_focused());
+        assert!(h.get_by_label("Undo").accesskit_node().is_disabled());
+        assert!(h.get_by_label("Recording").rect().right() <= 310.);
+        renderer.process(&mut [0.0f32; 128]);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(!h.state().0.records_arrangement());
+    }
 
     #[test]
     fn transport_targets_and_peak_do_not_overlap() {
-        for width in [310., 777., 1600.] {
+        for width in [310., 480., 739., 740., 741., 777., 1109., 1110., 1111., 1440., 1600.] {
             let mut h = Harness::builder().allow_missing_glyphs().with_size(vec2(width, 160.)).build_ui_state(
                 |ui, (session, workspace): &mut (Session, Workspace)| {
                     strip(ui, session, workspace);

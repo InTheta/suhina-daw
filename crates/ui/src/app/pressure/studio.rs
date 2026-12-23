@@ -5,10 +5,26 @@ use super::{BrowserItem, Duration, Receiver, Session, Ui, Value, channel, json, 
 use crate::kit::{
     controls::{HEIGHT, button, button_if, check_box, choice, choice_word},
     element::BUTTON,
-    widgets,
+    table::middle_cut,
+    theme, widgets,
     widgets::text_input,
 };
 use std::collections::BTreeMap;
+
+/// Keep custom controls visible when keyboard focus moves inside nested lists.
+pub(super) fn show_focus(ui: &Ui, response: &egui::Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect,
+            3.,
+            egui::Stroke::new(1.5, BUTTON.look().accent()),
+            egui::StrokeKind::Inside,
+        );
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -71,6 +87,8 @@ impl Action {
                 line(-2., 2., 2., -2.);
             }
         }
+        drop(el);
+        show_focus(ui, &response);
         response.on_hover_text(hint)
     }
 }
@@ -103,6 +121,42 @@ pub(in crate::app) struct Studio {
     status: String,
 }
 impl Studio {
+    /// In-memory preview rows have no file keys and never trigger the initial library request.
+    pub(super) fn preview_stems(&mut self) {
+        self.loaded = true;
+        self.active = "Crossing the Meridian / Extended instrumental session / Alternate take 03".into();
+        let rows = [
+            "Kick",
+            "Snare",
+            "Percussion",
+            "Bass",
+            "Keys",
+            "Guitar",
+            "Lead vocal",
+            "Backing vocals",
+            "Strings",
+            "Brass",
+            "Synth textures",
+            "Room microphones",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let name = format!("{:02} {part} - {}.wav", i + 1, self.active.replace(" / ", " - "));
+            (
+                true,
+                BrowserItem {
+                    key: String::new(),
+                    name,
+                    kind: crate::interaction::drop::ItemKind::Sample,
+                    plugin: false,
+                },
+            )
+        })
+        .collect();
+        self.takes = BTreeMap::from([(self.active.clone(), rows)]);
+    }
+
     pub(super) fn tabs(&mut self, ui: &mut Ui, locked: bool) {
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -113,7 +167,10 @@ impl Studio {
                     ("Agents", Page::Agents),
                     ("Master", Page::Master),
                 ] {
-                    if choice_word(ui, label, label, self.page == page).clicked() {
+                    let tab = choice_word(ui, label, label, self.page == page)
+                        .on_disabled_hover_text("Return to the current mix to switch pages");
+                    show_focus(ui, &tab);
+                    if tab.clicked() {
                         self.page = page;
                         self.confirmed = false;
                         self.notice.clear();
@@ -206,7 +263,10 @@ impl Studio {
     pub(super) fn create(&mut self, ui: &mut Ui) {
         ui.strong("Lyria 4 / OpenRouter");
         ui.small("Uses your OpenRouter key. Set it with OpenRouter key.cmd in StudioLab.");
-        if button_if(ui, "Load latest MCP draft", self.pending.is_none()).clicked() {
+        if button_if(ui, "Load latest MCP draft", self.pending.is_none())
+            .on_disabled_hover_text("Request in progress")
+            .clicked()
+        {
             self.confirmed = false;
             self.submit(ui, json!({"op":"studio_draft"}));
         }
@@ -225,7 +285,17 @@ impl Studio {
         if check_box(ui, "Authorize one paid generation", self.confirmed).clicked() {
             self.confirmed = !self.confirmed;
         }
-        if button_if(ui, "Generate audio", self.confirmed && self.pending.is_none() && !self.prompt.trim().is_empty())
+        let disabled = if self.pending.is_some() {
+            Some("Request in progress")
+        } else if self.prompt.trim().is_empty() {
+            Some("Describe the music to generate first")
+        } else if !self.confirmed {
+            Some("Authorize one paid generation before sending this prompt")
+        } else {
+            None
+        };
+        if button_if(ui, "Generate audio", disabled.is_none())
+            .on_disabled_hover_text(disabled.unwrap_or_default())
             .clicked()
         {
             self.confirmed = false;
@@ -247,8 +317,11 @@ impl Studio {
         ui.small("Prepare songs in Suno or generate in Create. Pick one take below.");
         egui::ScrollArea::vertical().id_salt("take-list").max_height(132.).show(ui, |ui| {
             for (name, items) in &self.takes {
-                if choice(ui, &format!("{name}  ({})", items.len()), self.active == *name).on_hover_text(name).clicked()
-                {
+                let count = items.len();
+                let unit = if count == 1 { "file" } else { "files" };
+                let take = choice(ui, &format!("{count} {unit}  /  {name}"), self.active == *name).on_hover_text(name);
+                show_focus(ui, &take);
+                if take.clicked() {
                     self.active = name.clone();
                 }
             }
@@ -275,14 +348,20 @@ impl Studio {
                 }
             });
             ui.small("Bar 1 · One track per file · Warp off");
-            egui::ScrollArea::vertical().id_salt("stem-files").show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("stem-files", &self.active)).show(ui, |ui| {
                 for (index, (selected, item)) in rows.iter_mut().enumerate() {
                     ui.push_id(index, |ui| {
                         let (id, rect) = ui.allocate_space(egui::vec2(ui.available_width(), HEIGHT));
-                        if widgets::check_box(ui, ui.painter(), rect, id, &item.name, *selected)
-                            .on_hover_text(&item.name)
-                            .clicked()
-                        {
+                        let (short, _) = middle_cut(
+                            ui.painter(),
+                            &item.name,
+                            &theme::ui_font(theme::TEXT_SMALL),
+                            rect.width() - 19.,
+                        );
+                        let row = widgets::check_box_named(ui, ui.painter(), rect, id, (&short, &item.name), *selected)
+                            .on_hover_text(&item.name);
+                        show_focus(ui, &row);
+                        if row.clicked() {
                             *selected = !*selected;
                         }
                     });
@@ -331,7 +410,11 @@ impl Studio {
             for (name, spec) in self.effects.iter().filter(|(n, _)| n.to_lowercase().contains(&query)) {
                 found = true;
                 ui.push_id(spec, |ui| {
-                    if button(ui, name).on_hover_text(spec).clicked() {
+                    let (id, rect) = ui.allocate_space(egui::vec2(ui.available_width(), HEIGHT));
+                    let insert = widgets::button_with_id(ui, ui.painter(), rect, id, name, name, false)
+                        .on_hover_text(format!("{name}\n{spec}"));
+                    show_focus(ui, &insert);
+                    if insert.clicked() {
                         self.insert = Some(("device.addPlugin", json!({"track":track,"plugin":spec})));
                     }
                 });
@@ -345,6 +428,32 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_stems_fit_and_can_be_cleared_without_fetching_files() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        let mut studio = Studio::default();
+        studio.preview_stems();
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(310., 680.))
+            .build_ui_state(|ui, studio: &mut Studio| studio.stems(ui), studio);
+        h.run();
+        assert!(h.state().pending.is_none());
+        let rows = &h.state().takes[&h.state().active];
+        assert_eq!(rows.len(), 12);
+        for (selected, item) in rows {
+            assert!(*selected);
+            assert!(h.get_by_label(&item.name).rect().right() <= 310.);
+        }
+        h.get_by_label("None").click();
+        h.run();
+        assert!(h.get_by_label("Add to arrangement").accesskit_node().is_disabled());
+        assert!(h.state().add.is_none());
+    }
+
     #[test]
     fn add_only_checked_files_from_the_active_take() {
         use egui_kittest::{Harness, kittest::Queryable};
