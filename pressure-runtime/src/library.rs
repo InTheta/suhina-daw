@@ -1,5 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod audio;
+mod inventory;
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{BufRead, BufReader};
@@ -48,38 +50,7 @@ fn take(name: &str) -> &str {
     "Full mixes"
 }
 fn files() -> R<V> {
-    let root = home()?;
-    let mut rows = vec![];
-    for dir in fs::read_dir(root.join("Suno")).into_iter().flatten().flatten().take(4096) {
-        let id = dir.file_name().to_string_lossy().to_string();
-        if let Some(p) = cached(&id) {
-            let title = p.file_stem().and_then(|x| x.to_str()).unwrap_or("").trim_start_matches("Suno - ");
-            let mut label = take(title).to_string();
-            let meta = root.join("StemGroups").join(format!("{id}.json"));
-            if !meta.is_symlink()
-                && meta.metadata().is_ok_and(|m| m.len() < 1024)
-                && let Ok(v) = serde_json::from_slice::<V>(&fs::read(meta)?)
-                && let Ok(group) = uid(&v["group"])
-            {
-                label = format!(
-                    "Split {} / Take {}",
-                    group.chars().take(10).collect::<String>(),
-                    v["take"].as_str().unwrap_or("?")
-                );
-            }
-            rows.push(json!({"take":label,"path":p}));
-        }
-    }
-    for item in fs::read_dir(root.join("Lyria")).into_iter().flatten().flatten().take(2048) {
-        let p = item.path();
-        if p.is_file() && !p.is_symlink() && p.extension().is_some_and(|s| s == "mp3") {
-            rows.push(json!({"take":"Lyria 4","path":p}));
-        }
-    }
-    rows.sort_by_key(|x| Path::new(x["path"].as_str().unwrap_or("")).file_name().map(|s| s.to_owned()));
-    let total = rows.len();
-    rows.truncate(2048);
-    Ok(json!({"ok":true,"message":format!("{} of {total} local files",rows.len()),"files":rows}))
+    Ok(inventory::list(&home()?))
 }
 fn prompt(v: &V) -> R<&str> {
     let text = v["prompt"].as_str().unwrap_or("").trim();
@@ -152,7 +123,7 @@ fn lyria(v: &V) -> R<V> {
     let name = format!("Lyria - {}.mp3", Uuid::new_v4());
     publish(&dir, &name, &data)?;
     let mut result = files()?;
-    result["select"] = json!("Lyria 4");
+    result["select"] = json!(format!("Full mix / {}", name.trim_end_matches(".mp3")));
     result["message"] = json!(format!("Saved {name}"));
     Ok(result)
 }
