@@ -518,6 +518,11 @@ const DEVICE_FILE_OUTSIDE: &str =
 static NEXT_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Session {
+    /// Process-local identity for checking an open tab without querying project metadata.
+    pub fn studio_identity(&self) -> u64 {
+        self.identity
+    }
+
     /// A session on `project`. Its lanes, clips and scenes without an id get one, so commands can
     /// name them (ADR 0025).
     pub fn new(mut project: Project) -> Self {

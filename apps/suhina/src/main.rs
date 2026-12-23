@@ -728,7 +728,7 @@ impl Window {
             match event {
                 suhina_automation::AppEvent::Ask { connection, client } => {
                     if let Some(key) = agents.take_studio_key(connection) {
-                        agents.answer(connection, self.app.consume_studio_task(&key));
+                        agents.answer(connection, self.app.consume_studio_task(&key, connection));
                     } else if agents.verified_codex(connection) {
                         self.app.ask_verified_codex(connection);
                     } else {
