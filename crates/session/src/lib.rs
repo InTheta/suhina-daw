@@ -120,14 +120,18 @@ pub use commands::{
 };
 pub use demo::{demo_project, grouped_project};
 pub use devices::{VALUE_EDITS, faust_instrument, reads_a_key};
-pub use export::{ExportData, ExportGather, export_from};
+pub use export::{
+    EXPORT_CANCELLED, ExportData, ExportGather, ExportProgress, ExportProgressSnapshot, ExportStage, export_from,
+    export_from_with_progress,
+};
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
 pub use freeze::FreezeState;
 pub use freeze_render::FrozenFiles;
 pub use group_presets::{group_preset_audio_files, group_preset_sample_files};
 pub use library::{
-    Category, Found, PreparedSearch, file_info, library_commands, prepare_search, search_items, user_presets,
+    Category, Found, PreparedSearch, UserPreset, file_info, library_commands, prepare_search, search_items,
+    user_preset, user_presets,
 };
 pub use mapping::{MAX_MAPPINGS, mapped_command, target_exists};
 pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};

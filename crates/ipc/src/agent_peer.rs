@@ -102,8 +102,16 @@ pub fn identify(pipe: &impl AsRawHandle) -> Option<(String, bool)> {
     if born > started {
         return None;
     }
+    // Reserve this label for the packaged worker, never for a same-named process elsewhere.
+    if image.to_str()?.eq_ignore_ascii_case(sibling.with_file_name("pressure-runtime.exe").to_str()?) {
+        return Some(("Pressure Studio worker".into(), false));
+    }
     let verified = codex_image(&image) && codex_package(&parent);
-    Some((image.file_name()?.to_str()?.to_owned(), verified))
+    let label = image.file_name()?.to_str()?;
+    if label == "Pressure Studio worker" {
+        return None;
+    }
+    Some((label.to_owned(), verified))
 }
 
 #[cfg(test)]

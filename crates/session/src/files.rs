@@ -464,10 +464,11 @@ pub(crate) fn add_files(session: &mut Session, params: &Value) -> Result<Value, 
     let separate = Args::new(params).flag("separate")?;
     let stack = Args::new(params).flag("stack")?;
     let stretch = match Args::new(params).opt_text("warp")? {
-        None => StretchMode::Rhythmic,
-        Some(mode) => {
-            stretch_mode(mode).ok_or("warp must be repitch, rhythmic, tonal, texture, smooth or high-quality")?
-        }
+        None => Some(StretchMode::Rhythmic),
+        Some("off") => None,
+        Some(mode) => Some(
+            stretch_mode(mode).ok_or("warp must be off, repitch, rhythmic, tonal, texture, smooth or high-quality")?,
+        ),
     };
     let target = match Args::new(params).value("track") {
         None => None,
@@ -862,7 +863,7 @@ fn read_sources(
     path: &Path,
     tempo: f64,
     bar: f64,
-    stretch: StretchMode,
+    stretch: Option<StretchMode>,
 ) -> Result<Vec<Source>, String> {
     let absolute = absolute(path);
     if !absolute.is_file() {
@@ -876,7 +877,7 @@ fn read_sources(
             if !(duration.is_finite() && duration > 0.0) {
                 return Err("no audio".into());
             }
-            let tempo_of_file = file_tempo(&absolute, &data);
+            let tempo_of_file = stretch.and_then(|_| file_tempo(&absolute, &data));
             let key = absolute.display().to_string();
             let (warped, beats, markers) = match tempo_of_file {
                 Some(t) => {
@@ -905,7 +906,7 @@ fn read_sources(
             };
             let audio = ClipAudio {
                 warped,
-                stretch: if warped { stretch } else { StretchMode::default() },
+                stretch: if warped { stretch.unwrap_or_default() } else { StretchMode::default() },
                 warp_markers: markers,
                 tempo_source: tempo_of_file.map(|t| clip_tempo_source(t.source)),
                 ..ClipAudio::default()
@@ -1026,7 +1027,7 @@ fn place_stems(
     target: Option<TrackId>,
     start: Option<f64>,
     scene: Option<usize>,
-    stretch: StretchMode,
+    stretch: Option<StretchMode>,
     stack: bool,
 ) -> Result<StemsPlaced, CommandError> {
     let absolute = absolute(Path::new(path));
@@ -1041,7 +1042,7 @@ fn place_stems(
     let key = absolute.display().to_string();
     // One tempo for all, from the master: the stems stay locked together.
     let tempo = session.project.transport.tempo_bpm;
-    let file_tempo = file_tempo(&absolute, master).filter(|t| t.bpm.is_finite() && t.bpm > 0.0);
+    let file_tempo = stretch.and_then(|_| file_tempo(&absolute, master)).filter(|t| t.bpm.is_finite() && t.bpm > 0.0);
     let file_bpm = file_tempo.map(|t| t.bpm);
     let mut sources = Vec::with_capacity(streams.len());
     for (n, data) in streams.iter().enumerate() {
@@ -1071,7 +1072,7 @@ fn place_stems(
         };
         let audio = ClipAudio {
             warped,
-            stretch: if warped { stretch } else { StretchMode::default() },
+            stretch: if warped { stretch.unwrap_or_default() } else { StretchMode::default() },
             warp_markers: markers,
             tempo_source: file_tempo.map(|t| clip_tempo_source(t.source)),
             ..ClipAudio::default()
@@ -1148,6 +1149,8 @@ fn place_stems(
                 enabled: setting.enabled,
                 state: None,
                 params: setting.params.iter().map(|(id, v)| suhina_model::DeviceParam::new(*id, *v)).collect(),
+                hidden_params: Vec::new(),
+                knob_params: Vec::new(),
                 automation: Vec::new(),
                 clip_host: false,
                 extensions: Default::default(),

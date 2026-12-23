@@ -60,10 +60,12 @@ pub(super) fn show(
     // The bar's items in one row (#1372) across the rest: its start, its center and its end, each
     // a group. The settings say which group the app's name and the project's information go in.
     let (mut start, mut center) = (Vec::new(), Vec::new());
+    // Leave room for the project and timing in compact windows.
+    let app_name = if body.width() >= 480.0 { "Pressure Studio" } else { "Pressure" };
     if settings.app_name_centered {
-        center.push(("app-name", "Pressure"));
+        center.push(("app-name", app_name));
     } else {
-        start.push(("app-name", "Pressure"));
+        start.push(("app-name", app_name));
     }
     let info = if settings.bar_project_centered { &mut center } else { &mut start };
     if settings.bar_project_name && !project.is_empty() {

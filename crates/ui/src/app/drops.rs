@@ -1434,6 +1434,21 @@ impl App {
 
     /// Runs a drop: decodes its samples on another thread first, so the window never waits,
     /// then runs its commands (ADR 0011).
+    pub(super) fn add_pressure_stems(&mut self, items: &[BrowserItem]) {
+        let target = DropTarget::NewTracks { beat: Some(0.), scene: None };
+        let Some(mut plan) = self.plan_drop_with_resources(items, target.clone(), true) else {
+            self.status = Status::Hint("Could not import these stems.".into());
+            return;
+        };
+        for (id, params) in &mut plan.commands {
+            if *id == "clip.addFiles" {
+                params["warp"] = json!("off");
+            }
+        }
+        let guards = self.drop_guards(&target, &plan);
+        self.decode_then_run_guarded(plan.samples, plan.commands, guards, None);
+    }
+
     pub(super) fn drop_items(&mut self, items: &[BrowserItem], target: DropTarget, separate: bool) {
         let guard_target = target.clone();
         let Some(mut plan) = self.plan_drop_with_resources(items, target.clone(), separate) else {

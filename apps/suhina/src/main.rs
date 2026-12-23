@@ -313,7 +313,7 @@ fn main() -> ExitCode {
     window.app.projects_mut().set_backup_folder(backups);
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("Pressure")
+        .with_title("Pressure Studio")
         .with_decorations(!cfg!(target_os = "windows"))
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([640.0, 400.0])
@@ -616,7 +616,6 @@ impl Window {
             menu.sync(&self.app.menus());
             menu.follow_theme(suhina_ui::kit::theme::is_light());
         }
-        self.answer_agents();
         if let Some((path, how)) = self.app.take_open_request() {
             self.open(&path, how);
         }
@@ -631,6 +630,7 @@ impl Window {
                 Err(e) => self.app.set_status(Status::Error(e.message().to_owned())),
             }
         }
+        self.answer_agents();
         if let Some(backup) = self.app.take_reveal_request()
             && let Err(e) = theme_files::reveal(&backup, true)
         {
@@ -727,7 +727,9 @@ impl Window {
         for event in agents.take_events() {
             match event {
                 suhina_automation::AppEvent::Ask { connection, client } => {
-                    if agents.verified_codex(connection) {
+                    if let Some(key) = agents.take_studio_key(connection) {
+                        agents.answer(connection, self.app.consume_studio_task(&key));
+                    } else if agents.verified_codex(connection) {
                         self.app.ask_verified_codex(connection);
                     } else {
                         self.app.ask_agent(connection, client);
@@ -777,7 +779,8 @@ impl Window {
         }
     }
 
-    /// After drawing: the person's answers to agents and the agents they disconnected.
+    /// After drawing: the person's answers to agents, the agents they disconnected, and agents
+    /// asked again when the last project ended a remembered decision.
     fn answer_agents(&mut self) {
         let Some(agents) = self.agents.as_ref() else { return };
         for (connection, allow) in self.app.take_agent_answers() {
@@ -785,6 +788,9 @@ impl Window {
         }
         for connection in self.app.take_agent_disconnects() {
             agents.disconnect(connection);
+        }
+        if self.app.take_agent_reask() {
+            agents.reask_allowed();
         }
     }
 

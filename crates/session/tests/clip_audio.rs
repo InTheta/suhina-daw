@@ -300,3 +300,18 @@ fn an_envelope_takes_curves_between_its_points() {
     let too_many = json!({ "clip": clip, "points": [0.0, 0.0], "curves": [0.5, 0.5] });
     assert!(run(&mut session, "clip.setEnvelope", too_many).is_err());
 }
+
+#[test]
+fn pressure_stems_keep_original_speed() {
+    let dir = TempDir::new("pressure-stems");
+    let mut s = Session::new(blank_project());
+    let paths = [wav(&dir, "bass 174 bpm.wav", 2.0, 0.2), wav(&dir, "drums 87 bpm.wav", 2.0, 0.1)];
+    run(&mut s, "clip.addFiles", json!({"paths":paths,"start":0.0,"separate":true,"warp":"off"})).unwrap();
+    let lanes: Vec<_> = s.project().arrangement.lanes.iter().filter(|l| !l.clips.is_empty()).collect();
+    assert_eq!(lanes.len(), 2);
+    for lane in lanes {
+        let c = &lane.clips[0];
+        assert!(!c.audio.warped);
+        assert_eq!((c.start, c.length), (0., 4.));
+    }
+}

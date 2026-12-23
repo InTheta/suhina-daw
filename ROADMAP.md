@@ -420,6 +420,15 @@ refused or suspended, never by losing its edits.
   compensation, identified per-note expression, a compact panel with a live peak meter, a full
   expanded editor with per-device controller parameter mapping, and five stock presets.
 
+- User presets can be deleted from the browser and the quick-add palette: a right-click offers **Delete**, which asks once and names the preset before moving the `.preset.suhina` file and the collected `.assets` folder beside it to the system Trash; the preset's pin, recent places and tags are forgotten, while stock presets, `.syx` banks and presets in added folders are left alone.
+
+- A plug-in's generated panel has **Configure**, a parameter manager in the plug-in manager's
+  style: a library sidebar and search, a table of every parameter its plug-in offers, and a
+  detail panel for the one picked, which its title row drags about the window. A parameter can
+  be hidden from the panel or shown again (the heading check box does it for every filtered
+  row at once), and each continuous one drawn as a native knob or a slider; the choices are
+  saved with the project, and a hidden parameter keeps its value and automation.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
@@ -585,8 +594,9 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 - `suhina-cli mcp` serves them to agents over the Model Context Protocol, with file access
   only below granted roots ([`docs/mcp.md`](docs/mcp.md)).
 - `suhina-cli mcp --attach` lets an agent work on the projects open in the running app, once the
-  person turns it on in Settings and allows the connection: its edits show in the window at once
-  and undo with Ctrl+Z; starting a build that is running opens the project there as a tab
+  person turns it on in Settings and allows the connection (optionally remembering the decision
+  until the last project closes or is replaced, or Suhina quits): its edits show in the window at once and undo
+  with Ctrl+Z; starting a build that is running opens the project there as a tab
   ([ADR 0028](docs/decisions/0028-mcp-in-the-running-app.md)).
 - Edits and undo/redo are heard by a playing engine from its next audio block, without a gap:
   a new graph is swapped in at an exact frame and playing clips carry on; device parameters go
@@ -946,8 +956,11 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   −0.3 dBFS and an overwrite question ([spec](docs/spec/export.md)). The same `project.export`
   command serves the MCP server and scripts, and adds a range and tail, and a source (one node
   of the track tree), which the command line reaches with `suhina-cli render --source` too. One
-  export runs at a time — a second is refused — and the export reads the running plug-ins'
-  state as it is heard, without changing anything in the project.
+  export runs at a time — a second is refused — while its dialog shows a progress bar, with
+  Cancel (stopping the render or encode without leaving a partial file) and Continue in
+  background (closing the dialog while the export keeps going, and reopening it shows the
+  progress again). The export reads the running plug-ins' state as it is heard, without changing
+  anything in the project.
 - A change made only in a plug-in's editor counts as an unsaved change: the dot appears within
   about a minute, and closing or quitting asks whether to save it.
 - The **browser** (Ctrl+B shows and hides it, left or right of the view): search (Ctrl+F),
