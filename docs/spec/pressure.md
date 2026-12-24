@@ -241,3 +241,31 @@ Search a collection or filename, then filter by Stems or Full tracks and by
 Suno, Lyria or Local. Reset clears the filters. Click a row to see the
 waveforms. Select up to 16 stems or one track and use Add to arrangement.
 Loading files into the library never imports them into the current project.
+
+## Mastering measurements and matched playback
+
+Use **Measure WAV** to analyze a mono or stereo render or **Compare A/B** to
+select two renders of the same mix at the same sample rate. Measurement
+runs off the UI and audio threads. Each load creates fresh EBU R128 meters.
+Integrated loudness needs at least 400 ms. Short-term loudness and loudness
+range need three seconds. Unavailable values appear as a dash. The meter
+duplicates mono into both channels. The single-file view reports the last
+three seconds. A comparison shows the trailing three seconds at the cursor
+in 100 ms steps. Seeking changes the window while whole-file measurements stay
+fixed. Clear unloads the result. Rerender after edits to hear new settings.
+
+Multiple stereo correlation windows estimate a constant offset up to one
+second in either direction. A positive B delay means B starts later. The
+monitor skips the later render's leading delay and uses the common length.
+Match attenuates both to the quieter integrated level or −14 LUFS, whichever
+is lower, allowing at least 1 dB of measured true-peak headroom. Manual trim
+is relative to this setting and can deliberately undo the match. A common
+pad keeps the estimated monitor peaks below −0.1 dBTP. The files are unchanged.
+
+One playback cursor feeds both renders, with a 10 ms crossfade when switching.
+Blind randomizes the assignment and hides filenames, levels and trims until
+Reveal. Playback uses the system default stereo output independently of the
+project driver and Main volume. Stop arrangement playback and recording first.
+Leaving Mastering or starting transport stops the comparison. The live chain
+reports the adopted graph's delay before Main and on Main in frames. Hardware
+buffers and undeclared plug-in delay are outside that figure.

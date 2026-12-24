@@ -4513,6 +4513,7 @@ impl App {
             }
         }
         self.poll_studio_cue(ui.ctx());
+        self.monitor_master();
         if studio_full {
             self.poll_drop(ui.ctx());
             self.plugin_dialog(ui, window);

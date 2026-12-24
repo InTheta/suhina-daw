@@ -17,12 +17,21 @@ fn check(samples: &[[f32; 2]], rate: u32) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn measure(samples: &[[f32; 2]], rate: u32) -> Result<Value, String> {
+    scan(samples, rate, &mut Vec::new())
+}
+
+pub(super) fn scan(samples: &[[f32; 2]], rate: u32, trace: &mut Vec<Option<f64>>) -> Result<Value, String> {
     check(samples, rate)?;
     let error = |e: ebur128::Error| format!("Loudness meter: {e}");
     let mut meter = EbuR128::new(2, rate, Mode::I | Mode::LRA | Mode::TRUE_PEAK).map_err(error)?;
-    for frames in samples.chunks(8192) {
+    let mut count = 0;
+    for frames in samples.chunks(rate as usize / 10) {
         meter.add_frames_f32(frames.as_flattened()).map_err(error)?;
+        count += frames.len();
+        let short = meter.loudness_shortterm().map_err(error)?;
+        trace.push((count >= 3 * rate as usize && short.is_finite()).then_some(short));
     }
     let short_window = samples.len() >= 3 * rate as usize;
     let global = meter.loudness_global().map_err(error)?;

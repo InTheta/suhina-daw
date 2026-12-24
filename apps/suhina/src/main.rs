@@ -678,6 +678,19 @@ impl Window {
         if let Some(path) = self.app.take_saved_path() {
             self.remember(&path);
         }
+        if let Some(pair) = self.app.take_master_picker() {
+            let choose = |title: &str| {
+                rfd::FileDialog::new().set_title(title).set_parent(frame).add_filter("Wave audio", &["wav"]).pick_file()
+            };
+            if let Some(a) = choose(if pair { "Reference A" } else { "Measure WAV" }) {
+                if !pair {
+                    self.app.set_master_files(vec![a]);
+                } else if let Some(b) = choose("Reference B") {
+                    self.app.set_master_files(vec![a, b]);
+                }
+            }
+            ui.ctx().request_repaint();
+        }
         if let Some(stems) = self.app.take_studio_audio_picker() {
             let title = if stems { "Load a stem set" } else { "Load full tracks" };
             if let Some(paths) = rfd::FileDialog::new()

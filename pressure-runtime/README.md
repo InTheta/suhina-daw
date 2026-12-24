@@ -202,3 +202,26 @@ take before auditioning. Reconcile interrupted copies by browsing first.
 Studio rejects a duplicate collection name or duplicate filenames in a batch.
 The library holds up to 2048 visible entries. A collection contains copies of
 the original audio, so reserve enough disk space for them.
+
+## Mastering through attached MCP
+
+Verify the active project and enter Mastering with `studio.workspace` and
+`{"view":"mastering"}`. Use the active project ID on every Studio call.
+
+- `studio.masterChain` reports Main devices, enabled flags and the adopted
+  audio graph's latency. A stopped engine can report null. Use `track.devices`,
+  `device.read`, `device.setEnabled`, `device.setParam` and `device.setParams`
+  with track `main` and the zero-based index. Use `device.add` or
+  `device.addPlugin` to append a device. Discover IDs with `device.list` and
+  `plugin.list`. Verify the result after every change. Render separate WAVs
+  with `project_render` and check missing plug-ins and warnings.
+- `studio.masterMeasure` takes path. `studio.masterLoad` takes a and b. Use
+  absolute WAV paths inside approved read roots. Each file is limited to
+  400 MB. Poll `studio.masterState` until pending is false, then check error,
+  ready and pair. Read sources, gain_db and b_delay_frames before playback.
+- `studio.masterControl` takes any combination of side (A or B), playing,
+  seconds, matched, blind, trim_a_db and trim_b_db (−12 to +12). For example,
+  send `{"playing":true,"side":"A","seconds":24,"matched":true}`, then
+  `{"side":"B"}` without a seek. Use `{"playing":false}` to pause or
+  `{"reset":true}` alone to unload. Matching and trim affect monitoring only.
+  The system's default stereo output is independent of the arrangement driver.

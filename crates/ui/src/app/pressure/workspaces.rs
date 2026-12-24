@@ -407,6 +407,9 @@ impl Engineer {
         }
     }
 
+    pub(super) fn mastering_open(&self) -> bool {
+        self.workspace.view == View::Mastering
+    }
     pub(in crate::app) fn full(&self) -> bool {
         self.workspace.full()
     }
@@ -580,6 +583,7 @@ impl Engineer {
                 changed |= self.mix_review(ui, s, self.identity, false);
             }
             (View::Mastering, 0) => {
+                self.master.panel(ui, s);
                 self.workspace.chain(ui, s, &mut self.studio);
             }
             (View::Mastering, 1) => {

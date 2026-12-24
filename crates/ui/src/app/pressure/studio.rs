@@ -122,7 +122,7 @@ pub(in crate::app) struct Studio {
     waves: waves::Waves,
     take_review: Option<(String, Value)>,
     take_preview: bool,
-    destination: Option<(u32, u64)>,
+    pub(super) destination: Option<(u32, u64)>,
     destination_name: String,
     pub(in crate::app) insert: Option<(&'static str, Value)>,
     pub(in crate::app) refresh_plugins: bool,
