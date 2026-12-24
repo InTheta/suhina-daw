@@ -743,6 +743,73 @@ fn switch_fixture(delaying: bool, grouped: bool) -> (Project, AudioPool) {
     (project, audio)
 }
 
+#[test]
+fn mastering_latency_follows_host_reports_only_when_a_valid_graph_is_adopted() {
+    let (project, audio, mut plugins) = fixture(true, false, 257, Layout::Main);
+    let main_key = crate::plugin_devices(&project).into_iter().find(|d| d.channel == ChannelId(2)).unwrap().key;
+    plugins.info.get_mut(&main_key).unwrap().latency = 31;
+    let mut reports = plugins.info.clone();
+    let mut renderer = Renderer::build(
+        &project,
+        RenderInputs::from_audio(&audio, Arc::new(Devices)).with_plugins(plugins),
+        RATE,
+        RenderOptions::STOPPED,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let monitor = renderer.monitor();
+    assert_eq!(monitor.mastering_latency(), (257, 31));
+    reports.get_mut(&main_key).unwrap().latency = RATE * crate::MAX_LATENCY_SECONDS;
+    controller.set_plugin_info(reports.clone());
+    assert!(matches!(
+        controller.update(&project),
+        Err(crate::ControlError::Build(crate::RenderError::LatencyLimit { .. }))
+    ));
+    assert_eq!(monitor.mastering_latency(), (257, 31));
+    reports.get_mut(&main_key).unwrap().latency = 117;
+    controller.set_plugin_info(reports);
+    controller.update(&project).unwrap();
+    assert_eq!(monitor.mastering_latency(), (257, 31));
+    renderer.process(&mut [0.0; 128]);
+    assert_eq!(monitor.mastering_latency(), (257, 117));
+}
+
+#[test]
+fn mastering_latency_tracks_the_adopted_graph_and_main_bypass() {
+    let (mut project, audio) = switch_fixture(true, false);
+    let switch = project.channels[0].devices[0].clone();
+    project.channels.push(Channel {
+        role: ChannelRole::Master,
+        devices: vec![switch.clone(), switch],
+        ..Channel::new(ChannelId(2), "Main")
+    });
+    let mut renderer =
+        Renderer::build(&project, RenderInputs::from_audio(&audio, Arc::new(Devices)), RATE, RenderOptions::PLAYING)
+            .unwrap();
+    let mut controller = renderer.controller();
+    let frames = SWITCH_FRAMES as u32;
+    assert_eq!(renderer.latency(), frames, "the export compensation remains pre-Main");
+    assert_eq!(controller.monitor().mastering_latency(), (frames, 2 * frames));
+    let mut out = vec![0.0; 4096 * 2];
+    for block in out.chunks_mut(64 * 2) {
+        renderer.process(block);
+    }
+    assert_eq!(first_step(&out), Some(3000 + 3 * SWITCH_FRAMES));
+
+    project.channels[1].devices[0].enabled = false;
+    controller.update(&project).unwrap();
+    assert_eq!(controller.monitor().mastering_latency(), (frames, 2 * frames), "still queued");
+    renderer.process(&mut [0.0; 128]);
+    assert_eq!(controller.monitor().mastering_latency(), (frames, frames));
+
+    project.channels[0].devices[0].enabled = false;
+    project.channels[1].devices[1].enabled = false;
+    controller.update(&project).unwrap();
+    assert_eq!(controller.monitor().mastering_latency(), (frames, frames));
+    renderer.process(&mut [0.0; 128]);
+    assert_eq!(controller.monitor().mastering_latency(), (0, 0));
+}
+
 /// The first frame of `out` (stereo) that is over 0.1.
 fn first_step(out: &[f32]) -> Option<usize> {
     out.chunks(2).position(|pair| pair[0] > 0.1)

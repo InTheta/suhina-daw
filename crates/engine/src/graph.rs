@@ -373,11 +373,13 @@ impl Graph {
         ));
         // The main channel's chain delays what reaches the output by its devices' latency and
         // its own compensation; a click joining after it is that much later too.
-        let click_latency = chains
+        let main_latency = chains
             .iter()
             .find(|c| c.track == TrackId::MAIN)
-            .map_or(0, |main| u64::from(main.latency) + main.delay.frames() as u64)
-            .saturating_add(u64::from(latency));
+            .map_or(0, |main| u64::from(main.latency) + main.delay.frames() as u64);
+        let click_latency = main_latency.saturating_add(u64::from(latency));
+        // buses::build bounds the entire output path before it reaches this point.
+        launcher.monitor.set_mastering_latency(latency, u32::try_from(main_latency).unwrap_or(u32::MAX));
         let click_cue_latency = click_cue_latency(&chains, latency);
         Ok(Box::new(Graph {
             envelope_messages: Vec::with_capacity(ENVELOPE_MESSAGES),

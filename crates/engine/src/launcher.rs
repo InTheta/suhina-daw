@@ -390,6 +390,8 @@ pub struct ColumnSnapshot {
 #[derive(Debug)]
 pub struct LauncherMonitor {
     pub(crate) running: AtomicBool,
+    /// One graph's delay in frames, pre-Main in the high word and Main in the low word.
+    mastering_latency: AtomicU64,
     beat: AtomicU64,
     tempo: AtomicU64,
     /// The arrangement playhead's beat, read from the project's tempo map, and the tempo there:
@@ -463,6 +465,17 @@ pub struct LauncherMonitor {
 }
 
 impl LauncherMonitor {
+    /// The adopted graph's longest compensated path to Main and the delay through Main,
+    /// in frames. One load keeps the two values together during a graph replacement.
+    pub fn mastering_latency(&self) -> (u32, u32) {
+        let pair = self.mastering_latency.load(Ordering::Relaxed);
+        ((pair >> 32) as u32, pair as u32)
+    }
+
+    pub(crate) fn set_mastering_latency(&self, upstream: u32, main: u32) {
+        self.mastering_latency.store((u64::from(upstream) << 32) | u64::from(main), Ordering::Relaxed);
+    }
+
     /// The playhead as the audio thread last published it, all from one block: renderer frames
     /// played, the arrangement frame, the loop it follows (`None` without one) and the
     /// arrangement frames per beat. Never blocks for long: it reads again while a publication is
@@ -492,6 +505,7 @@ impl LauncherMonitor {
         let room = count.max(MONITOR_COLUMNS);
         Self {
             running: AtomicBool::new(false),
+            mastering_latency: AtomicU64::new(0),
             beat: AtomicU64::new(0f64.to_bits()),
             tempo: AtomicU64::new(tempo.to_bits()),
             arrangement_beat: AtomicU64::new(0f64.to_bits()),
@@ -1035,7 +1049,11 @@ impl ClipLauncher {
     /// stretch voice ([`ClipLauncher::take_voices`]); any other playing stretch voice is moved to
     /// where its clip is. A column or slot that no longer exists is dropped. Never allocates.
     pub(crate) fn adopt(&mut self, old: &mut ClipLauncher, shift: Option<SceneShift>) {
+        // Graph::build filled a private monitor. Publish only when the renderer adopts it,
+        // through the same monitor the controller has been reading since playback started.
+        let (upstream, main) = self.monitor.mastering_latency();
         std::mem::swap(&mut self.monitor, &mut old.monitor);
+        self.monitor.set_mastering_latency(upstream, main);
         std::mem::swap(&mut self.control, &mut old.control);
         self.random = old.random;
         self.beat = old.beat;
