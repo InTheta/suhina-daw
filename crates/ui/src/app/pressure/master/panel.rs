@@ -8,18 +8,18 @@ fn reading(v: &Value, key: &str) -> String {
 }
 
 impl Master {
-    pub(in crate::app::pressure) fn panel(&mut self, ui: &mut Ui, s: &Session) {
+    pub(in crate::app::pressure) fn panel(&mut self, ui: &mut Ui, s: &Session, locked: bool) {
         self.poll();
         ui.heading("Master comparison");
         ui.small("WAV renders · System default output");
         ui.horizontal_wrapped(|ui| {
             for (label, pair) in [("Measure WAV…", false), ("Compare A/B…", true)] {
-                if button_if(ui, label, self.pending.is_none()).clicked() {
+                if button_if(ui, label, self.pending.is_none() && !locked).clicked() {
                     self.stop();
                     self.picker = Some(pair);
                 }
             }
-            if self.analysis.is_some() && button(ui, "Clear").clicked() {
+            if !locked && self.analysis.is_some() && button(ui, "Clear").clicked() {
                 *self = Self::default();
             }
         });

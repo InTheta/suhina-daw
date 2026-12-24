@@ -559,6 +559,7 @@ fn set_volume(session: &mut Session, params: &Value) -> Result<Value, CommandErr
                 device: suhina_engine::MIXER_VOLUME,
                 param: 0,
                 value: gain,
+                key: 0,
             })
             .collect();
     }
@@ -621,7 +622,7 @@ fn adjust_volume(session: &mut Session, params: &Value) -> Result<Value, Command
             .iter()
             .filter_map(|(track, id)| {
                 let value = session.project.channel(*id)?.volume;
-                Some(crate::ParamEdit { track: *track, device: suhina_engine::MIXER_VOLUME, param: 0, value })
+                Some(crate::ParamEdit { track: *track, device: suhina_engine::MIXER_VOLUME, param: 0, value, key: 0 })
             })
             .collect();
     }
@@ -653,6 +654,7 @@ fn set_pan(session: &mut Session, params: &Value) -> Result<Value, CommandError>
                 device: suhina_engine::MIXER_PAN,
                 param: 0,
                 value: pan,
+                key: 0,
             })
             .collect();
     }
@@ -682,6 +684,7 @@ fn adjust_pan(session: &mut Session, params: &Value) -> Result<Value, CommandErr
                 device: suhina_engine::MIXER_PAN,
                 param: 0,
                 value: *pan,
+                key: 0,
             })
             .collect();
     }

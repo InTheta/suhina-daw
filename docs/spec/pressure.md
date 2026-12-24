@@ -269,3 +269,34 @@ project driver and Main volume. Stop arrangement playback and recording first.
 Leaving Mastering or starting transport stops the comparison. The live chain
 reports the adopted graph's delay before Main and on Main in frames. Hardware
 buffers and undeclared plug-in delay are outside that figure.
+
+## Review a mastering proposal
+
+In Mastering, stop transport and choose **Measure project**. The assistant
+renders the active arrangement at 48 kHz on a worker. It reports loudness,
+true-peak headroom, range, stereo correlation and the side-to-mid energy ratio.
+A dash means the measurement is unavailable. The short-term reading describes
+the end of the file. These are measurements of the current arrangement,
+independent of any reference WAVs loaded in the comparison panel.
+
+Describe a goal and ask Codex or Claude Code for a proposal. The signed-in
+CLI receives the goal and a frozen measurement and control inventory through
+a read-only tool. The model cannot audition audio, edit the project or accept
+its own recommendation. Alternatively, stage a native starting chain or
+choose a supported continuous parameter on an installed, running Main effect.
+To try a different hosted processor, first add it explicitly on a project
+copy. Review existing limiters before adding any new processor.
+
+Check the proposed device order and parameter changes, then **Prepare A/B**.
+Two temporary WAVs are rendered without changing the arrangement. The
+comparison uses A for current and B for proposed until Blind randomizes them.
+Switch at matched loudness and check more than one section. Unavailable
+plug-ins or render warnings block comparison. Automatic alignment requires
+shared audio with a reasonably constant offset. The monitor's gain correction
+and trims never become mix edits.
+
+**Discard** drops the preview. **Apply to Main** makes one undoable edit.
+An intervening edit, a tab change or a change in the hosted processor state
+can invalidate the review. Measure again before asking for new settings.
+Saving and exporting remain separate decisions. A suggested setting is not
+a guarantee that the rendered master will meet a target.

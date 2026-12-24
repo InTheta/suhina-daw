@@ -583,13 +583,15 @@ impl Engineer {
                 changed |= self.mix_review(ui, s, self.identity, false);
             }
             (View::Mastering, 0) => {
-                self.master.panel(ui, s);
+                self.assistant.poll(s, &mut self.master);
+                self.master.panel(ui, s, self.assistant.locked());
                 self.workspace.chain(ui, s, &mut self.studio);
             }
             (View::Mastering, 1) => {
                 self.workspace.parameters(ui, s, &mut self.studio);
             }
             (View::Mastering, 2) => {
+                changed |= self.assistant.panel(ui, s, &mut self.master);
                 ui.heading("Plug-in library");
                 self.health.draw(ui);
                 self.studio.hosted(ui, TrackId::MAIN.0);

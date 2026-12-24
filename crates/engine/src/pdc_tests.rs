@@ -788,7 +788,7 @@ fn mastering_latency_tracks_the_adopted_graph_and_main_bypass() {
             .unwrap();
     let mut controller = renderer.controller();
     let frames = SWITCH_FRAMES as u32;
-    assert_eq!(renderer.latency(), frames, "the export compensation remains pre-Main");
+    assert_eq!(renderer.latency(), 3 * frames, "export compensates both upstream and Main");
     assert_eq!(controller.monitor().mastering_latency(), (frames, 2 * frames));
     let mut out = vec![0.0; 4096 * 2];
     for block in out.chunks_mut(64 * 2) {
@@ -1028,6 +1028,22 @@ fn pdc_parallel_branches_use_the_maximum_and_disabled_latency_does_not_count() {
     let renderer =
         Renderer::build(&project, latency_inputs(&project, &audio, &[u32::MAX]), RATE, RenderOptions::PLAYING).unwrap();
     assert_eq!(renderer.latency(), 0);
+}
+
+/// The latency a render reports is all of it, the main channel's devices included, so a caller
+/// that drops it from the start begins at the project's first frame; a node render stops below
+/// the main channel, whose devices then delay nothing.
+#[test]
+fn pdc_the_reported_latency_includes_the_main_channels_devices() {
+    let (project, audio, _) = fixture(true, false, 0, Layout::Main);
+    for (track, main) in [(0, 0), (100, 0), (0, 257), (100, 257)] {
+        let build = |source| {
+            let options = RenderOptions { source, ..RenderOptions::PLAYING };
+            Renderer::build(&project, latency_inputs(&project, &audio, &[track, main]), RATE, options).unwrap()
+        };
+        assert_eq!(build(None).latency(), track + main);
+        assert_eq!(build(Some(TrackId(1))).latency(), track);
+    }
 }
 
 #[test]

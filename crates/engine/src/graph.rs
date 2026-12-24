@@ -39,8 +39,8 @@ pub(crate) struct Graph {
     /// Every track's bus and the gains its sources are mixed at (muted tracks at zero), so
     /// sounding voices follow an edit to their track's mix.
     pub(crate) routes: Vec<(TrackId, u32, (f32, f32))>,
-    /// Latency compensation: the most delay any chain adds, in frames, and the delay of
-    /// everything that does not go through a chain (each chain delays itself up to it).
+    /// How late the sound is at the output, in frames: the most delay any chain adds, which
+    /// latency compensation brings every track to, and then the main channel's own devices.
     pub(crate) latency: u32,
     pub(crate) direct_delay: Delay,
     /// Every track's block of sound, for its level meter.
@@ -376,10 +376,9 @@ impl Graph {
         let main_latency = chains
             .iter()
             .find(|c| c.track == TrackId::MAIN)
-            .map_or(0, |main| u64::from(main.latency) + main.delay.frames() as u64);
-        let click_latency = main_latency.saturating_add(u64::from(latency));
-        // buses::build bounds the entire output path before it reaches this point.
-        launcher.monitor.set_mastering_latency(latency, u32::try_from(main_latency).unwrap_or(u32::MAX));
+            .map_or(0, |main| main.latency.saturating_add(u32::try_from(main.delay.frames()).unwrap_or(u32::MAX)));
+        let output_latency = main_latency.saturating_add(latency);
+        launcher.monitor.set_mastering_latency(latency, main_latency);
         let click_cue_latency = click_cue_latency(&chains, latency);
         Ok(Box::new(Graph {
             envelope_messages: Vec::with_capacity(ENVELOPE_MESSAGES),
@@ -406,10 +405,10 @@ impl Graph {
             levels,
             chains,
             capture,
-            latency,
+            latency: output_latency,
             direct_delay: Delay::new(latency as usize),
             main_fader: main_fader(project, source),
-            click_delay: Delay::new(click_latency as usize),
+            click_delay: Delay::new(output_latency as usize),
             click_cue_delay: Delay::new(click_cue_latency as usize),
             main_silent: project.main_channel().is_some() && main_fader(project, source).is_none(),
         }))

@@ -3,6 +3,7 @@
 use super::*;
 use rpc::Peer;
 mod job;
+pub(crate) mod master;
 mod receipt;
 use job::Job;
 const MIX: &str = "Call current_mix once. Return JSON only: {\"capture_id\":\"copy from result\",\"changes\":{\"track ID\":-0.5},\"comment\":\"short advice\"}. Changes are relative fader dB within +/-2. Only unlocked tracks. No boosts above -0.8 sample peak. For master advice leave changes empty. You have levels only. Do not claim to hear audio.";
@@ -100,6 +101,8 @@ impl Session {
                 {"name":"studio_context","description":"Read tempo, track IDs, mixer settings, device names and arrangement clip IDs.","inputSchema":empty},
                 {"name":"studio_command","description":COMMANDS,"inputSchema":{"type":"object","properties":{"id":{"type":"string"},"params":{"type":"object"}},"required":["id","params"],"additionalProperties":false}}
             ])
+        } else if self.scope["master"] == true {
+            json!([{"name":"master_context","description":"Read measured master levels, ordered devices, native parameter ranges and mastering goal. No audio or editing access.","inputSchema":empty}])
         } else {
             json!([{"name":"current_mix","description":"Frozen meter capture. No audio.","inputSchema":empty}])
         }
@@ -157,6 +160,14 @@ impl Session {
         )
     }
     pub fn call(&mut self, name: &str, a: &V) -> R<V> {
+        if !self.live() && self.scope["master"] == true {
+            if name != "master_context" || a != &json!({}) {
+                return Err("Read-only mastering context".into());
+            }
+            let capture = &self.scope["capture"];
+            fs::write(self.base.join("read"), capture["capture_id"].as_str().ok_or("Missing capture")?)?;
+            return Ok(capture.clone());
+        }
         if !self.live() && name == "current_mix" {
             fs::write(self.base.join("read"), "1")?;
             return Ok(self.scope["capture"].clone());
@@ -259,8 +270,22 @@ fn provider(name: &str, dir: &Path, live: bool, text: &str, job: Option<&Job>) -
         }
         return Ok(raw.into());
     }
+    cli_provider(name, dir, &tools, &prompt, cancelled)
+}
+
+fn cli_provider(name: &str, dir: &Path, tools: &[&str], prompt: &str, cancelled: impl Fn() -> bool) -> R<String> {
+    let exe = env::current_exe()?;
+    let scope = dir.join("scope.json");
     let mut c = command(&binary(name)?);
     c.current_dir(dir);
+    if tools == ["master_context"] {
+        for (key, _) in env::vars_os() {
+            let upper = key.to_string_lossy().to_ascii_uppercase();
+            if ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|s| upper.contains(s)) {
+                c.env_remove(key);
+            }
+        }
+    }
     let args = json!(["session", scope]);
     if name == "Codex" {
         let out = dir.join("result.txt");
@@ -269,8 +294,20 @@ fn provider(name: &str, dir: &Path, live: bool, text: &str, job: Option<&Job>) -
             json!(exe),
             json!(tools)
         );
+        c.arg("exec");
+        if tools == ["master_context"] {
+            c.args([
+                "-c",
+                "features.shell_tool=false",
+                "-c",
+                "features.unified_exec=false",
+                "-c",
+                "features.apps=false",
+                "-c",
+                "web_search=\"disabled\"",
+            ]);
+        }
         c.args([
-            "exec",
             "--ignore-user-config",
             "--ignore-rules",
             "--ephemeral",
@@ -285,7 +322,7 @@ fn provider(name: &str, dir: &Path, live: bool, text: &str, job: Option<&Job>) -
         ])
         .arg(&out)
         .arg("-");
-        run_until(c, &prompt, 220, cancelled)?;
+        run_until(c, prompt, 220, cancelled)?;
         Ok(fs::read_to_string(out)?)
     } else {
         let cfg = json!({"mcpServers":{"pressure":{"command":exe,"args":args}}});
@@ -307,7 +344,7 @@ fn provider(name: &str, dir: &Path, live: bool, text: &str, job: Option<&Job>) -
             "--effort",
             "low",
         ]);
-        let result: V = serde_json::from_str(&run_until(c, &prompt, 220, cancelled)?)?;
+        let result: V = serde_json::from_str(&run_until(c, prompt, 220, cancelled)?)?;
         if result["is_error"] == true {
             return Err("Provider failed".into());
         }

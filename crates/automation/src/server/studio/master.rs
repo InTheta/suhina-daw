@@ -5,6 +5,8 @@
 use super::{Value, Workspace, browser, json};
 use std::path::Path;
 
+mod proposals;
+
 pub(super) fn commands() -> Vec<Value> {
     let wav =
         json!({"type":"string","description":"Absolute local WAV file within a granted read folder, up to 400 MB."});
@@ -26,7 +28,7 @@ pub(super) fn commands() -> Vec<Value> {
             params["then"]=json!({"maxProperties":1});
         }
         json!({"id":id,"label":format!("{label} Supply the active project ID to command_run."),"params":params,"effect":effect,"target":"project"})
-    }).collect()
+    }).chain(proposals::commands()).collect()
 }
 
 fn wav(path: &Path) -> bool {
@@ -51,7 +53,7 @@ pub(super) fn valid(id: &str, p: &Value) -> bool {
                     _ => false,
                 })
         }
-        _ => false,
+        _ => proposals::valid(id, p),
     }
 }
 

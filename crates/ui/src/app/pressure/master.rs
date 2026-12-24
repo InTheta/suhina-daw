@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+pub(super) mod assistant;
 mod measure;
 mod panel;
 mod player;

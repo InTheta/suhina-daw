@@ -40,7 +40,27 @@ impl App {
                 let devices = session.execute("track.devices", &json!({"track":"main"})).map_err(|e| e.to_string())?;
                 return Ok(json!({"project":target.0,"devices":devices,"latency":master::latency(session)}));
             }
-            let mut reply = self.engineer.master.request(id, params, master::blocked(session))?;
+            let engineer = &mut self.engineer;
+            engineer.assistant.poll(session, &mut engineer.master);
+            let mut reply = if matches!(
+                id,
+                "studio.masterContext"
+                    | "studio.masterCapture"
+                    | "studio.masterSuggest"
+                    | "studio.masterPropose"
+                    | "studio.masterAudition"
+                    | "studio.masterAccept"
+                    | "studio.masterDiscard"
+            ) {
+                engineer.assistant.command(session, &mut engineer.master, id, params)?
+            } else {
+                if engineer.assistant.locked()
+                    && (matches!(id, "studio.masterLoad" | "studio.masterMeasure") || params["reset"] == true)
+                {
+                    return Err("Accept or discard the audition first".into());
+                }
+                engineer.master.request(id, params, master::blocked(session))?
+            };
             reply["project"] = json!(target.0);
             ctx.request_repaint();
             return Ok(reply);
