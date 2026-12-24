@@ -12,6 +12,7 @@ use std::{
 use suhina_session::Session;
 
 mod cue;
+mod master;
 mod playback;
 mod studio;
 mod workspaces;
@@ -41,6 +42,7 @@ struct Row {
 pub(super) struct Engineer {
     suno: Suno,
     workspace: workspaces::Workspace,
+    master: master::Master,
     pub(super) studio_enabled: bool,
     pub(super) studio: studio::Studio,
     cue_owner: Option<((u32, u64), Option<std::path::PathBuf>)>,

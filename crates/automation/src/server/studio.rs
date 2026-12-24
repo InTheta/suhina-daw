@@ -7,6 +7,7 @@ use crate::attach::StudioHost;
 
 mod browser;
 mod generation;
+mod master;
 
 pub(super) fn commands() -> Vec<Value> {
     let file = json!({"type":"string","pattern":"^[0-9a-f]{16}$","description":"Opaque file ID from studio.state"});
@@ -90,6 +91,7 @@ pub(super) fn commands() -> Vec<Value> {
     }
     list.extend(studio_files::commands());
     list.extend(generation::commands());
+    list.extend(master::commands());
     list
 }
 
@@ -127,6 +129,7 @@ fn valid(id: &str, p: &Value) -> bool {
         "studio.waveform" => single && token(&p["file"], 16),
         "studio.import" => single && token(&p["review"], 32),
         id if id.starts_with("studio.generation") => generation::valid(id, p),
+        id if id.starts_with("studio.master") => master::valid(id, p),
         _ => false,
     }
 }
@@ -162,6 +165,9 @@ pub(super) fn dispatch(host: &mut dyn StudioHost, p: RunParams) -> Result<Value,
     if p.id == "studio.collect" {
         let workspace = Files::PerProject.workspace(projects, target);
         params["paths"] = browser::resolve(&workspace, &params["paths"])?;
+    } else if matches!(p.id.as_str(), "studio.masterLoad" | "studio.masterMeasure") {
+        let workspace = Files::PerProject.workspace(projects, target);
+        master::resolve(&workspace, &mut params)?;
     }
     host.studio_command(p.project, &p.id, &params)
 }

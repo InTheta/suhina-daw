@@ -53,6 +53,7 @@ pub mod devices;
 #[cfg(windows)]
 mod exclusive;
 mod input;
+pub mod monitor;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};

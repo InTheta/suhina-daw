@@ -31,6 +31,20 @@ impl App {
         if id != "studio.state" && id != "studio.stop" && (self.dialog_holds_actions() || self.settings_open) {
             return Err("Finish the open editor dialog first".into());
         }
+        if id.starts_with("studio.master") {
+            if !self.engineer.mastering_open() {
+                return Err("Select Mastering with studio.workspace first".into());
+            }
+            let session = self.projects.session_mut(None).map_err(|_| "Project closed")?;
+            if id == "studio.masterChain" {
+                let devices = session.execute("track.devices", &json!({"track":"main"})).map_err(|e| e.to_string())?;
+                return Ok(json!({"project":target.0,"devices":devices,"latency":master::latency(session)}));
+            }
+            let mut reply = self.engineer.master.request(id, params, master::blocked(session))?;
+            reply["project"] = json!(target.0);
+            ctx.request_repaint();
+            return Ok(reply);
+        }
         if id == "studio.workspace" {
             let view = match params["view"].as_str() {
                 Some("arrangement") => View::Arrangement,

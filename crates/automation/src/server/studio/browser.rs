@@ -6,7 +6,7 @@
 use super::{Value, Workspace};
 use std::path::Path;
 
-fn local_audio(path: &Path) -> bool {
+pub(super) fn local_audio(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
@@ -63,19 +63,28 @@ pub(super) fn valid(id: &str, p: &Value) -> bool {
     }
 }
 
+/// Shared read-root and size checks for local collections and reference masters.
+pub(super) fn resolve_audio(workspace: &Workspace, raw: &str) -> Result<std::path::PathBuf, String> {
+    if !local_audio(Path::new(raw)) {
+        return Err("Choose an absolute local WAV or MP3 path".into());
+    }
+    let path = workspace.readable(raw)?;
+    if !local_audio(&path) {
+        return Err("Each selected file must resolve to a local WAV or MP3".into());
+    }
+    let meta = Path::new(raw).symlink_metadata().map_err(|_| "File unavailable. Review the selection again.")?;
+    if !meta.is_file() || !(45..=400_000_000).contains(&meta.len()) {
+        return Err("Choose regular audio files up to 400 MB each.".into());
+    }
+    Ok(path)
+}
+
 pub(super) fn resolve(workspace: &Workspace, paths: &Value) -> Result<Value, String> {
     let mut checked = Vec::new();
     let mut names = std::collections::HashSet::new();
     for raw in paths.as_array().ok_or("Choose local files")? {
         let raw = raw.as_str().ok_or("Expected an absolute path")?;
-        let path = workspace.readable(raw)?;
-        if !local_audio(&path) {
-            return Err("Each selected file must resolve to a local WAV or MP3".into());
-        }
-        let meta = Path::new(raw).symlink_metadata().map_err(|_| "File unavailable. Review the selection again.")?;
-        if !meta.is_file() || !(45..=400_000_000).contains(&meta.len()) {
-            return Err("Choose regular audio files up to 400 MB each.".into());
-        }
+        let path = resolve_audio(workspace, raw)?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())

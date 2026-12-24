@@ -1832,6 +1832,12 @@ impl Session {
         self.sync.player.as_ref()
     }
 
+    /// The active renderer's delay in frames before Main and through Main. This excludes
+    /// hardware buffering and is unavailable until the session has a player.
+    pub fn mastering_latency(&self) -> Option<(u32, u32)> {
+        self.player().map(|player| player.monitor().mastering_latency())
+    }
+
     /// The retained project is still preparing to return to the audio device.
     /// It stays stopped until preparation finishes; this is not a missing device.
     pub fn audio_preparing(&self) -> bool {

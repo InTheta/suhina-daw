@@ -9,6 +9,8 @@ rust-version.workspace = true
 autotests = false
 
 [dependencies]
+suhina-output.workspace = true  # Mastering comparison output
+ebur128 = "0.1.11"  # MIT, offline stereo loudness and true peak
 getrandom = "0.4"  # MIT OR Apache-2.0
 # The other Suhina processes running, for the trace (#1163).
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }  # MIT
@@ -42,7 +44,6 @@ resvg = { version = "0.51", default-features = false, features = ["fontdb"] } # 
 suhina-test-support.workspace = true
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }  # MIT OR Apache-2.0
 hound.workspace = true
-suhina-output.workspace = true  # tests that preview through a real audio device
 suhina-library.workspace = true
 
 [[test]]
