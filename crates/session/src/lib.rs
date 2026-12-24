@@ -68,6 +68,8 @@ mod library;
 mod live_input;
 mod macros;
 mod mapping;
+mod master;
+pub use master::MasterPlan;
 mod meters;
 mod metronome_sounds;
 mod midi;

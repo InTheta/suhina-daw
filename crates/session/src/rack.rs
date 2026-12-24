@@ -2539,6 +2539,11 @@ impl Rack {
             .then_some((i.generation, i.ara_revision, i.param_revision))
     }
 
+    pub(crate) fn master_stamp(&self, key: u64) -> Option<(u64, u64)> {
+        let i = self.instances.get(&key)?;
+        (i.status == PluginStatus::Running).then_some((i.generation, i.param_revision))
+    }
+
     pub(crate) fn render_reader(&mut self, key: u64) -> Result<suhina_plugins::RenderReader, CommandError> {
         Ok(self.running(key)?.render_reader())
     }
