@@ -43,6 +43,7 @@ pub(super) struct Engineer {
     suno: Suno,
     workspace: workspaces::Workspace,
     master: master::Master,
+    assistant: master::assistant::Assistant,
     pub(super) studio_enabled: bool,
     pub(super) studio: studio::Studio,
     cue_owner: Option<((u32, u64), Option<std::path::PathBuf>)>,
@@ -416,7 +417,10 @@ impl Engineer {
         }
     }
     fn reset_capture(&mut self, key: Option<(Option<u32>, u64)>) {
+        let same_tab = self.identity.map(|i| i.0) == key.map(|i| i.0);
         *self = Self {
+            master: if same_tab { std::mem::take(&mut self.master) } else { Default::default() },
+            assistant: if same_tab { std::mem::take(&mut self.assistant) } else { Default::default() },
             identity: key,
             benchmark: self.benchmark.take(),
             studio: std::mem::take(&mut self.studio),

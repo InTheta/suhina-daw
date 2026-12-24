@@ -225,3 +225,32 @@ Verify the active project and enter Mastering with `studio.workspace` and
   `{"side":"B"}` without a seek. Use `{"playing":false}` to pause or
   `{"reset":true}` alone to unload. Matching and trim affect monitoring only.
   The system's default stereo output is independent of the arrangement driver.
+
+## Agent-proposed Main changes
+
+Use an approved attached client, the verified active project and the
+Mastering workspace. Call each command separately. After any asynchronous
+operation, poll `studio.masterContext` until pending is false. Inspect state
+and error before continuing.
+
+1. `studio.masterCapture` measures the arrangement. Inspect metrics, chain,
+   enabled states, limiter warnings, parameter IDs, values and ranges.
+2. `studio.masterSuggest` accepts provider (Codex or Claude Code) and goal
+   (up to 500 characters). The local agent's only tool is a frozen
+   `master_context`. Report the measured numbers and proposal as advice.
+   Do not claim that the agent listened, applied a change or verified a result.
+3. Alternatively, `studio.masterPropose` takes a changes array. For example,
+   `{"changes":[{"id":"eq","params":{"a2Gain":-0.5}}]}`. Use actual native
+   values for eq, utility, multiband and limiter. An indexed target uses
+   device instead of id. Only propose a user-selected hosted index after
+   checking its identity and advertised normalized parameters.
+4. Review the returned deltas. Send the current review token as review to
+   `studio.masterAudition`. Once ready, use `studio.masterControl` to play,
+   seek, trim, switch A/B and reveal a blind assignment. Inspect comparison.
+5. `studio.masterDiscard` and `studio.masterAccept` each require the current
+   review token. Accept only a reviewed preview with explicit authorization.
+   Verify Main with `studio.masterChain`. A single `edit.undo` restores the
+   previous chain. After interruption, read state before any further write.
+
+No proposal data is added to the project file. The reviewed native devices
+and supported plug-in parameters use the standard Suhina session model.

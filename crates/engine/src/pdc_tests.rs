@@ -788,7 +788,7 @@ fn mastering_latency_tracks_the_adopted_graph_and_main_bypass() {
             .unwrap();
     let mut controller = renderer.controller();
     let frames = SWITCH_FRAMES as u32;
-    assert_eq!(renderer.latency(), frames, "the export compensation remains pre-Main");
+    assert_eq!(renderer.latency(), 3 * frames, "export compensates both upstream and Main");
     assert_eq!(controller.monitor().mastering_latency(), (frames, 2 * frames));
     let mut out = vec![0.0; 4096 * 2];
     for block in out.chunks_mut(64 * 2) {
