@@ -6914,6 +6914,7 @@ dependencies = [
  "suhina-media",
  "suhina-output",
  "suhina-plugins",
+ "suhina-project-file",
  "suhina-session",
  "suhina-soundmap",
  "suhina-style",

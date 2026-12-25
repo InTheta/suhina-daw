@@ -16,6 +16,7 @@ getrandom = "0.4"  # MIT OR Apache-2.0
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }  # MIT
 suhina-engine.workspace = true
 suhina-session.workspace = true
+suhina-project-file.workspace = true  # Self-contained offline demo exports
 suhina-plugins.workspace = true
 suhina-library.workspace = true
 suhina-media.workspace = true

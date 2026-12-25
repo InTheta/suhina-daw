@@ -4,6 +4,7 @@
 //! A proposal owns no live edits. Only a reviewed, successfully rendered snapshot can be committed.
 use super::*;
 use suhina_session::{ExportData, MasterPlan};
+mod demo;
 mod panel;
 
 fn token() -> Result<String, String> {
@@ -76,6 +77,7 @@ enum Outcome {
 
 #[derive(Default)]
 pub(in crate::app::pressure) struct Assistant {
+    demo: demo::Review,
     revision: Option<(u64, u64)>,
     plan: Option<MasterPlan>,
     ticket: String,
@@ -146,6 +148,10 @@ impl Assistant {
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(_) => Err("Mastering worker disconnected".into()),
         };
+        self.finish(s, deck, result);
+    }
+
+    fn finish(&mut self, s: &mut Session, deck: &mut Master, result: Result<Outcome, String>) {
         self.pending = None;
         let result = result.and_then(|v| {
             match v {

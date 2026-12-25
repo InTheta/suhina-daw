@@ -18,6 +18,7 @@ impl App {
     pub(in crate::app) fn record_studio_work(&mut self, elapsed: Duration) {
         self.latency_dialog();
         self.poll_calibration();
+        self.poll_demo();
         let Some(target) = self.studio_target() else { return };
         let running = self.session().and_then(Session::player).is_some_and(|p| p.monitor().running());
         let owner = (target, self.workspace_label(), running);
@@ -93,6 +94,9 @@ impl App {
             && (self.dialog_holds_actions() || self.settings_open)
         {
             return Err("Finish the open editor dialog first".into());
+        }
+        if matches!(id, "studio.demoOpen" | "studio.demoState" | "studio.demoControl") {
+            return self.demo_command(target, id, params);
         }
         if id.starts_with("studio.master") {
             if !self.engineer.mastering_open() {

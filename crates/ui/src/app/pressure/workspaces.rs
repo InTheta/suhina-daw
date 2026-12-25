@@ -367,6 +367,10 @@ impl Engineer {
             && (self.full() || ctx.memory(|m| m.focused()).is_some_and(|id| self.workspace.tab_ids.contains(&Some(id))))
     }
 
+    pub(super) fn show_demo(&mut self, ctx: &Context) {
+        self.open_workspace(ctx, View::Mastering);
+        self.studio.refresh_plugins = false;
+    }
     fn open_workspace(&mut self, ctx: &Context, page: View) {
         if visible(ctx) {
             toggle(ctx);
@@ -481,6 +485,15 @@ impl Engineer {
                                 self.open_workspace(ui.ctx(), page);
                             }
                         }
+                        let label = if self.demo.busy() { "Preparing…" } else { "2 min demo" };
+                        let entry = button_if(ui, label, !self.demo.busy())
+                            .on_hover_text("Open Night Signal in a new tab · six local stems · no sign-in");
+                        if entry.clicked() {
+                            self.demo.requested = true;
+                        }
+                        if let Some(message) = self.demo.message() {
+                            entry.on_hover_text(message);
+                        }
                         if !task_row {
                             self.workspace.task_button(ui);
                         }
@@ -524,7 +537,40 @@ impl Engineer {
         }
         ui.add_space(6.);
         let view = self.workspace.view;
+        let demo = self.demo.active(id, s);
         workspace_sections(ui, view, |ui, section| match (view, section) {
+            (View::Mastering, 0) if demo => {
+                self.assistant.poll(s, &mut self.master);
+                changed |= self.assistant.demo_panel(ui, s, &mut self.master);
+                ui.small("All audio and analysis stay on this computer.");
+            }
+            (View::Mastering, 1) if demo => {
+                let position = if self.assistant.locked() {
+                    self.master.cursor() * 132. / (60. * 64.)
+                } else {
+                    s.player().map_or(0., |p| p.monitor().beat() / 64.)
+                };
+                self.demo.stems(ui, position as f32);
+            }
+            (View::Mastering, 2) if demo => {
+                ui.heading("Listening notes");
+                ui.label("Listen for the space between the kick and the bass. Then follow the hi-hats as the groove changes.");
+                ui.separator();
+                ui.strong("What changes");
+                ui.label("The preview cuts 2 dB at 200 Hz and lifts the high shelf by 3 dB at 5 kHz.");
+                ui.label("Both sides play at matched loudness. The level correction stays out of the saved mix.");
+                ui.separator();
+                ui.heading("Main");
+                if let Some(main) = s.project().main_channel() {
+                    if main.devices.is_empty() {
+                        ui.label("Original · no processing");
+                    }
+                    for d in &main.devices {
+                        ui.label(&d.name);
+                    }
+                }
+                ui.small("Original music · CC0 · synthesized locally");
+            }
             (View::Agents, 0) => {
                 ui.heading("Agent connection");
                 self.workspace.connection_panel(ui, s, id);

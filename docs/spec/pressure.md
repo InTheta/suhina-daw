@@ -362,3 +362,24 @@ A review can request a named profile or a particular device on the existing
 host. Use local approval for every apply, including saved profiles. A device
 switch must not implicitly start capture. A saved profile must never be a
 fallback authorization for a different route.
+
+## Night Signal · offline listening guide
+
+Choose **2 min demo** in the Studio navigation with transport and previews
+stopped. The editor creates a fresh folder in Pressure Demos under the local
+settings directory. It opens a separate project after verifying six stereo
+stems at 48 kHz, 16 bars at 132 BPM. The source project stays in its tab.
+Never retry an interrupted open without checking the tab list first.
+
+The original score is generated on a worker from Rust code. The fixed
+proposal cuts 2 dB at 200 Hz and adds 3 dB at 5 kHz. No model, account,
+hosted plug-in or remote service participates. Review the matched renders,
+switch between A and B, try Blind test, then reveal before applying.
+The monitor trims never enter Main. Apply creates one undoable edit.
+Undo EQ requires the same session, revision and most recent edit. Undo
+can leave an unsaved indicator. The initial file stays unchanged unless
+you explicitly save. Keep the WAVs beside the project when moving it.
+
+This guided view belongs to the newly opened demo tab. A regular project
+opened from its saved file remains an editable stock session. The audio
+and score carry CC0-1.0, with provenance and license in the demo folder.
