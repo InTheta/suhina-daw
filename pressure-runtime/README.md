@@ -120,11 +120,27 @@ Each line is flushed as a pass finishes. Check every status even when the runner
 | `stats.callback_deadline_misses`, `underruns`, `render_misses` | Callbacks exceeding their own frame budgets, unfilled output buffers and late engine renders. Do not sum these overlapping signals. |
 | `stats.ui_frame_p95_us`, `ui_frame_max_us` | CPU time in the UI update, excluding idle time, GPU and display synchronization. |
 | `stats.plugin_delay_frames`, `main_devices`, `plugin_misses`, `plugin_unsent` | Reported running Main plug-in delay, device evidence, late responses and unsent blocks. Device output latency is separately recorded as `stats.output_latency_ms`. |
+| `stats.ui_work_us`, `ui_over_16ms` | Total CPU-side editor frame wall time in microseconds and count over 16 ms. These exclude GPU presentation and time waiting for input. |
+| `stats.renderer_load_p95_percent` | 95th percentile of UI-sampled smoothed renderer load. This is time in the audio renderer including waits. It is neither callback service time nor whole-machine CPU. |
 
 If a shared driver negotiates another period, use the observed size explicitly,
 for example `--buffer 480` at 48 kHz (10 ms). The default sweep still covers
 128, 256 and 512. A report with `exit_error` is failed even if capture completed.
 Do not include it in a performance comparison.
+
+## Live timing over attached MCP
+
+Run `studio.performance` with the active project ID and empty parameters.
+The read requires normal editor approval and leaves the transport and counters
+alone. It returns the active workspace, playback state, signal-path compensation,
+current smoothed renderer load, plug-in misses and unsent blocks, and the
+output diagnostics also available via `audio.info`. Missing outputs and readings
+are null. Take two readings on the same output to compare counter deltas.
+Discard the interval if the stream changed or any counter went backwards.
+
+UI p95, maximum and the count above 16 ms cover at most 240 recent editor
+frames. Changing projects, workspaces or playback state starts a new window.
+Use the isolated benchmark for fixed warm-up, sample windows and device checks.
 
 ## Studio command sequence
 

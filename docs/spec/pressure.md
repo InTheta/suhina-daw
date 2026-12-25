@@ -172,6 +172,21 @@ operation. Native connection decisions still apply. Track names, mixer data and 
 positions may be shared, never source paths or audio. Each task allows up to twelve
 bounded edits. The receipt records successful commands. Partial edits remain undoable.
 
+### Playback responsiveness
+
+The Main parameter list only constructs rows in or near the viewport.
+Built-ins use the registered controls and live project values, and embedded
+graphs retain the session’s parameter conversion. Refreshing the editor
+does not build a full parameter command response for each built-in or
+serialize the project track list for the Agents view. The mixer sampler
+reads transport and levels directly from the engine monitors. Full-workspace
+meters request a redraw every 33 ms during playback, even with an idle
+pointer. The editor schedules no continuous frame loop for stopped meters.
+
+Use [live timing over MCP](../../pressure-runtime/README.md#live-timing-over-attached-mcp)
+to distinguish an expensive frame from an audio underrun, a late plug-in or
+signal-path delay. A longer compensation path does not by itself imply a miss.
+
 ### Controls and narrow windows
 
 Generation keeps the editor transport. Agents and Mastering share a compact transport. Play becomes Pause while

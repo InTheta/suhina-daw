@@ -4062,7 +4062,7 @@ impl App {
         }
         crate::kit::widgets::hide_pointer_during_value_drag(ui.ctx());
         if let Some(start) = frame_start {
-            self.engineer.record_frame(start.elapsed());
+            self.record_studio_work(start.elapsed());
             if self.engineer.benchmark.is_some()
                 && let Ok(session) = self.projects.session_mut(None)
             {

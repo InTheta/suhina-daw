@@ -22,6 +22,7 @@ pub(in crate::app) struct Benchmark {
     running: Option<Instant>,
     baseline: Option<Baseline>,
     frames: Vec<u64>,
+    renderer_load: Vec<u64>,
 }
 
 struct Baseline {
@@ -57,6 +58,7 @@ impl Benchmark {
             running: None,
             baseline: None,
             frames: Vec::new(),
+            renderer_load: Vec::new(),
         })
     }
 
@@ -134,6 +136,9 @@ impl Benchmark {
             "underruns": underruns, "plugin_misses": late, "plugin_unsent": busy, "render_misses": render,
             "callbacks": o.callback_count, "callback_deadline_misses": o.callback_deadline_misses,
             "callback_p95_us": o.callback_p95_us, "callback_p99_us": o.callback_p99_us, "callback_max_us": o.callback_max_us,
+            "renderer_load_p95_percent":(!self.renderer_load.is_empty()).then(||p95(&mut self.renderer_load) as f64/10.),
+            "ui_work_us":self.frames.iter().copied().fold(0u64,u64::saturating_add),
+            "ui_over_16ms":self.frames.iter().filter(|&&v|v>16000).count(),
             "ui_frames": self.frames.len(), "ui_frame_max_us": self.frames.iter().max().copied(), "ui_frame_p95_us": p95(&mut self.frames),
             "main_devices": devices, "plugin_delay_frames": delay
         })))
@@ -204,6 +209,12 @@ impl Engineer {
 
     pub(in crate::app) fn benchmark_frame(&mut self, ctx: &Context, s: &mut Session, shown: &mut View) -> bool {
         let Some(mut b) = self.benchmark.take() else { return false };
+        if b.baseline.is_some()
+            && b.renderer_load.len() < 1_000_000
+            && let Some(player) = s.player()
+        {
+            b.renderer_load.push(u64::from(player.cpu_monitor().load_milli()));
+        }
         let start = b.launched.is_none();
         let mastering = b.view == "mastering";
         if start {

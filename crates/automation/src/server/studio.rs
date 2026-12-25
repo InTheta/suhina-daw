@@ -21,6 +21,13 @@ pub(super) fn commands() -> Vec<Value> {
             json!({}),
             json!([]),
         ),
+        (
+            "studio.performance",
+            "Read the current transport, output counters, smoothed renderer load, compensation and up to 240 UI work samples for this workspace.",
+            "read",
+            json!({}),
+            json!([]),
+        ),
         ("studio.workspace", "Show a Studio workspace.", "change", json!({"view":view}), json!(["view"])),
         (
             "studio.browse",
@@ -103,7 +110,7 @@ fn valid(id: &str, p: &Value) -> bool {
     };
     let single = fields.len() == 1;
     match id {
-        "studio.state" | "studio.refresh" | "studio.stop" => fields.is_empty(),
+        "studio.performance" | "studio.state" | "studio.refresh" | "studio.stop" => fields.is_empty(),
         "studio.collect" | "studio.browse" => browser::valid(id, p),
         "studio.workspace" => {
             single && matches!(p["view"].as_str(), Some("arrangement" | "generation" | "agents" | "mastering"))
@@ -181,6 +188,8 @@ mod tests {
     use super::*;
     #[test]
     fn reviewed_media_accepts_only_the_documented_fields() {
+        assert!(valid("studio.performance", &json!({})));
+        assert!(!valid("studio.performance", &json!({"reset":true})));
         let file = "0123456789abcdef";
         assert!(valid("studio.select", &json!({"files":[file,"abcdef0123456789"]})));
         assert!(valid("studio.take", &json!({"take":"Bells · alternate take"})));

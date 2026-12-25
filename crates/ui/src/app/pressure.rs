@@ -69,6 +69,7 @@ pub(super) struct Engineer {
 }
 #[derive(Default)]
 struct Health {
+    owner: Option<((u32, u64), &'static str, bool)>,
     baseline: Option<[u64; 4]>,
     latest: [u64; 4],
     description: String,
