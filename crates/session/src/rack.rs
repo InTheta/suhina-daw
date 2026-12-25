@@ -2581,6 +2581,12 @@ impl Rack {
         spawned.map(|_| ()).map_err(|e| CommandError::new(format!("could not restart the plug-in: {e}")))
     }
 
+    /// Postpone the periodic state read for one interval in an isolated playback
+    /// benchmark. Explicit saves and crash monitoring continue normally.
+    pub fn postpone_benchmark_snapshot(&mut self) {
+        self.saved = Instant::now();
+    }
+
     /// How often the state of each running plug-in is read for backups and the unsaved-changes
     /// check (every 30 seconds unless set). For tests, which need not wait that long.
     pub fn set_save_every(&mut self, every: Duration) {

@@ -23,6 +23,7 @@ pub(in crate::app) struct Benchmark {
     baseline: Option<Baseline>,
     frames: Vec<u64>,
     renderer_load: Vec<u64>,
+    defer_snapshot: bool,
 }
 
 struct Baseline {
@@ -59,6 +60,7 @@ impl Benchmark {
             baseline: None,
             frames: Vec::new(),
             renderer_load: Vec::new(),
+            defer_snapshot: std::env::var("PRESSURE_BENCH_DEFER_SNAPSHOT").as_deref() == Ok("1"),
         })
     }
 
@@ -75,6 +77,9 @@ impl Benchmark {
         };
         if s.source() != Some(self.project.as_path()) || s.has_unsaved_changes() {
             return Err("Project changed during measurement".into());
+        }
+        if self.defer_snapshot {
+            s.rack_mut().postpone_benchmark_snapshot();
         }
         let player = s.player().ok_or("No player")?;
         if !player.monitor().running() {
@@ -148,6 +153,7 @@ impl Benchmark {
         report["scenario"] = json!(self.scenario);
         report["view"] = json!(self.view);
         report["warmup_seconds"] = json!(self.warmup.as_secs());
+        report["periodic_snapshot_deferred"] = json!(self.defer_snapshot);
         report["seconds"] = json!(self.duration.as_secs());
         serde_json::to_writer(std::fs::File::create_new(&self.output)?, &report)?;
         Ok(())
