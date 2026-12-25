@@ -1484,6 +1484,11 @@ struct Live {
 }
 
 impl LiveOutput for Live {
+    fn input_delay_frames(&self) -> Option<usize> {
+        let frames = self.progress.input_latency();
+        (self.input.is_some() && frames > 0).then_some(frames)
+    }
+
     fn reset_callback_stats(&self) {
         self.progress.callbacks.reset();
     }
