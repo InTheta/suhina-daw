@@ -37,12 +37,14 @@ fn envelope(samples: &[f32], channels: usize) -> Vec<f32> {
 }
 
 impl Waves {
-    pub(super) fn update<'a>(&mut self, ui: &Ui, paths: impl Iterator<Item = &'a PathBuf>) {
+    pub(super) fn update<'a>(&mut self, ui: Option<&Ui>, paths: impl Iterator<Item = &'a PathBuf>) {
         if !self.started {
             self.started = true;
             let files: Vec<_> = paths.take(128).cloned().collect();
             if !files.is_empty() {
-                let (send, receive) = std::sync::mpsc::sync_channel(3);
+                // The caller can disconnect after one MCP request. A worker must be
+                // able to finish without another frame draining its bounded results.
+                let (send, receive) = std::sync::mpsc::sync_channel(files.len());
                 if std::thread::Builder::new()
                     .name("studio-waveforms".into())
                     .spawn(move || {
@@ -68,7 +70,9 @@ impl Waves {
                         self.peaks.insert(file, peaks);
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        ui.ctx().request_repaint_after(Duration::from_millis(60));
+                        if let Some(ui) = ui {
+                            ui.ctx().request_repaint_after(Duration::from_millis(60));
+                        }
                         break;
                     }
                     Err(_) => {
@@ -77,6 +81,13 @@ impl Waves {
                     }
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn drain_test(&mut self) {
+        if let Some(rx) = self.reader.take() {
+            self.peaks.extend(rx);
         }
     }
 

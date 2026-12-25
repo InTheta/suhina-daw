@@ -28,7 +28,11 @@ impl App {
         if id == "studio.generationStatus" && params.get("id").is_none() && self.dialog_holds_actions() {
             return Ok(self.engineer.studio.generation_snapshot());
         }
-        if id != "studio.state" && id != "studio.stop" && (self.dialog_holds_actions() || self.settings_open) {
+        if id != "studio.state"
+            && id != "studio.stop"
+            && id != "studio.browser.list"
+            && (self.dialog_holds_actions() || self.settings_open)
+        {
             return Err("Finish the open editor dialog first".into());
         }
         if id.starts_with("studio.master") {

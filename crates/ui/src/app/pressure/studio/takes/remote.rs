@@ -282,6 +282,10 @@ impl Studio {
                     if rows.iter().take(index).filter(|r| r.unavailable.is_none() && r.path.is_some()).count() >= 128 {
                         return Err("Waveforms are limited to the first 128 available files per take".into());
                     }
+                    // The native browser owns its preview. Harvest the MCP envelope
+                    // here even if the old take drawer has never been drawn.
+                    self.waves
+                        .update(None, rows.iter().filter(|r| r.unavailable.is_none()).filter_map(|r| r.path.as_ref()));
                     let peaks = self.waves.get(&path);
                     if peaks.is_some_and(|points| points.is_empty()) {
                         return Err("Waveform unavailable for this file".into());
@@ -351,7 +355,7 @@ mod tests {
                 [("A", "bass.wav", false), ("A", "drums.wav", false), ("B", "song.wav", true), ("B", "other.wav", true)]
             {
                 let path = folder.join(file);
-                fs::write(&path, b"test version").unwrap();
+                suhina_test_support::write_wav(&path, 48000, 1, suhina_test_support::WavFormat::Int16, &[0.25; 1024]);
                 let meta = path.metadata().unwrap();
                 let modified = meta.modified().unwrap().duration_since(SystemTime::UNIX_EPOCH).unwrap();
                 files.push(json!({"take":take,"path":path,"full_mix":full,"source":"Local","codec":"WAV",
@@ -385,8 +389,11 @@ mod tests {
         assert_eq!(f.studio.cue.take(), Some(Some(f.home.join("Music/Pressure/Local/bass.wav"))));
         f.run("studio.stop", json!({})).unwrap();
         assert_eq!(f.studio.cue.take(), Some(None));
+        f.run("studio.waveform", json!({"file":file})).unwrap();
+        f.studio.waves.drain_test();
         let wave = f.run("studio.waveform", json!({"file":file})).unwrap();
-        assert_eq!(wave["waveform_pending"], true);
+        assert_eq!(wave["waveform_pending"], false);
+        assert_eq!(wave["waveform"].as_array().unwrap().len(), 768);
         let selection = f.run("studio.select", json!({"files":[file]})).unwrap();
         assert_eq!(selection["selected_count"], 1);
         let params = json!({"review":selection["review"]});

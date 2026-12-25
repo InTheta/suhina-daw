@@ -346,7 +346,7 @@ impl Studio {
             ui.small("Select up to 16 stems at once.");
         }
         ui.small("Click or drag a waveform to listen · Select files with the checkboxes");
-        self.waves.update(ui, rows.iter().filter(|r| r.unavailable.is_none()).filter_map(|r| r.path.as_ref()));
+        self.waves.update(Some(ui), rows.iter().filter(|r| r.unavailable.is_none()).filter_map(|r| r.path.as_ref()));
         let mut clicked = None;
         egui::ScrollArea::vertical().id_salt(("stem-files", &self.active)).show(ui, |ui| {
             for (index, row) in rows.iter().enumerate() {

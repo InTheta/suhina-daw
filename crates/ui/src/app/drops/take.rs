@@ -165,8 +165,9 @@ impl Reviewed {
             waveforms.insert(key, std::sync::Arc::new(peaks));
         }
         let message = format!(
-            "Imported {count} {} on separate tracks at bar 1 · Warp off · One Undo",
-            if count == 1 { "stem" } else { "stems" }
+            "Imported {count} {} on separate tracks at {} · Warp off · One Undo",
+            if count == 1 { "stem" } else { "stems" },
+            if self.start == 0. { "bar 1".to_owned() } else { format!("beat offset {}", self.start) }
         );
         app.engineer.studio.notice = message.clone();
         app.status = Status::Done(message);
@@ -242,6 +243,7 @@ mod tests {
         let clips: Vec<_> =
             f.app.session().unwrap().project().arrangement.lanes.iter().flat_map(|l| &l.clips).collect();
         assert_eq!(clips.len(), 2);
+        assert!(f.app.engineer.studio.notice.contains("beat offset 12.5"));
         assert!(clips.iter().all(|c| c.start == 12.5 && !c.audio.warped));
     }
 

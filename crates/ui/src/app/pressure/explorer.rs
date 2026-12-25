@@ -128,10 +128,8 @@ impl Remote {
                 if let Some(group) = song["group_ids"].get(0).and_then(Value::as_str) {
                     view.groups.insert(item.key.clone(), group.into());
                 }
-                if !self.group.is_empty() {
-                    if item.kind == ItemKind::Sample {
-                        view.stems.insert(item.key.clone(), format!("{}:{}", self.group, song["take"]));
-                    }
+                if !self.group.is_empty() && item.kind == ItemKind::Sample {
+                    view.stems.insert(item.key.clone(), format!("{}:{}", self.group, song["take"]));
                 }
             }
             view.entries.push(row(item, 0, false, status));
@@ -206,7 +204,7 @@ impl Explorer {
             } else if count == 0 && !studio.browser_message().is_empty() {
                 studio.browser_message().chars().take(160).collect()
             } else {
-                format!("{count} takes · Ctrl-click to select stems")
+                format!("{count} {} · Ctrl-click to select stems", if count == 1 { "take" } else { "takes" })
             };
         }
         if view.entries.is_empty() && !state.selected.is_empty() && self.awaiting.is_none() && !studio.browser_pending()
@@ -527,7 +525,9 @@ impl App {
         } else if !matches!(id, "studio.browser.list" | "studio.browser.select") {
             return Err("Unknown browser command".into());
         }
-        self.prepare_explorer(&ctx);
+        if id != "studio.browser.list" || !(self.dialog_holds_actions() || self.settings_open) {
+            self.prepare_explorer(&ctx);
+        }
         let state = &mut self.browser;
         let Some(source) = state.studio_source() else {
             return Ok(json!({"open":self.settings.browser_open,"source":"native"}));
