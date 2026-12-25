@@ -26,6 +26,14 @@ struct Analysis {
     seconds: f64,
 }
 
+impl Analysis {
+    fn short_term(&self, index: usize, seconds: f64) -> Option<f64> {
+        self.pair.as_ref()?;
+        let window = ((seconds * f64::from(self.rate)) as usize).checked_div(self.rate as usize / 10)?;
+        *self.trace.get(index)?.get(window.checked_sub(1)?)?
+    }
+}
+
 fn decode(path: &Path) -> Result<(Audio, u32), String> {
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav"))
         || !path.metadata().is_ok_and(|m| m.is_file() && m.len() <= 400_000_000)
@@ -224,8 +232,9 @@ impl Master {
     }
 
     fn state(&self) -> Value {
+        let seconds = self.cursor();
         let mut v = json!({"pending":self.pending.is_some(),"error":self.error,"playing":self.playing(),
-            "seconds":self.cursor(),"side":if self.side_b{"B"}else{"A"},"blind":self.blind,"matched":!self.raw,
+            "seconds":seconds,"side":if self.side_b{"B"}else{"A"},"blind":self.blind,"matched":!self.raw,
             "output":"System default","ready":self.analysis.is_some()});
         if let Some(a) = &self.analysis {
             v["sample_rate"] = json!(a.rate);
@@ -234,10 +243,8 @@ impl Master {
             if !self.blind {
                 v["sources"] = json!(a.sources);
                 if a.pair.is_some() {
-                    let window = (self.cursor() * f64::from(a.rate)) as usize / (a.rate as usize / 10);
-                    for (index, trace) in a.trace.iter().enumerate() {
-                        v["sources"][index]["short_term_lufs"] =
-                            json!(window.checked_sub(1).and_then(|i| trace.get(i)));
+                    for index in 0..a.trace.len() {
+                        v["sources"][index]["short_term_lufs"] = json!(a.short_term(index, seconds));
                     }
                     v["b_delay_frames"] = json!(a.delay);
                     v["gain_db"] = json!(self.gains(a));
@@ -320,6 +327,9 @@ mod tests {
             trace: vec![vec![Some(-22.)], vec![Some(-21.)]],
             pair: Some([frames.clone(), frames]),
         };
+        assert_eq!(a.short_term(0, 0.), None);
+        assert_eq!(a.short_term(1, 0.1), Some(-21.));
+        assert_eq!(a.short_term(0, 0.2), None);
         let mut deck = Master { analysis: Some(a), ..Default::default() };
         assert!(deck.control(&json!({"playing":true}), true).is_err());
         assert!(deck.control(&json!({"seconds":2.}), false).is_err());
