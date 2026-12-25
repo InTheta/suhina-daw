@@ -1539,6 +1539,18 @@ impl App {
         }
         let (send, decoded) = std::sync::mpsc::channel();
         let count = samples.len();
+        // Undo leaves decoded samples in the pool. Check the freshly read audio on
+        // the worker, so reusing an unchanged file never blocks a UI frame.
+        let mut cached = std::collections::HashMap::new();
+        if matches!(guards.as_slice(), [DropGuard::Take(_)])
+            && let Some(session) = self.session()
+        {
+            for path in &samples {
+                if let Some(data) = take::cached_audio(session, path) {
+                    cached.insert(path.clone(), std::sync::Arc::clone(data));
+                }
+            }
+        }
         let started = std::thread::Builder::new().name("suhina-drop".into()).spawn(move || {
             // A Stems file gives every audio track, each under its stream number.
             let done: Vec<_> = samples
@@ -1552,8 +1564,12 @@ impl App {
                         } else {
                             suhina_media::decode_file(&path).map(|d| vec![(None, d)]).unwrap_or_default()
                         };
+                    let cached = cached.remove(&path);
                     decoded.into_iter().map(move |(stream, data)| {
-                        let data = std::sync::Arc::new(data);
+                        let data = match &cached {
+                            Some(prior) if prior.as_ref() == &data => std::sync::Arc::clone(prior),
+                            _ => std::sync::Arc::new(data),
+                        };
                         let peaks = crate::kit::waveform::peaks(&data);
                         (path.clone(), stream, data, peaks)
                     })
