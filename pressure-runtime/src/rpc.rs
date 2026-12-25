@@ -79,7 +79,16 @@ fn source_tools() -> V {
         ("studio_takes", "List local Pressure Studio takes and audio paths.", ""),
         ("studio_lyria_draft", "Stage text in Generation for review. No external call or payment.", "prompt"),
         ("suno_status", "Check plan and usage.", ""),
-        ("suno_library", "List songs or search by query.", "query"),
+        (
+            "suno_library",
+            "Page through songs and folders. Use folder_id for workspace, playlist or album contents. Search inside a playlist, album or liked page filters only that page.",
+            "query",
+        ),
+        ("studio_save_draft", "Save a local draft for review. Never submits.", "provider"),
+        ("studio_save_preset", "Save local settings without the prompt or source song.", "provider"),
+        ("studio_load_draft", "Read the latest local draft or one by ID.", ""),
+        ("studio_load_preset", "Read the latest local preset or one by ID.", ""),
+        ("generation_validate", "Check Create parameters locally. Never submits.", "provider"),
         ("suno_import", "Prepare an unlocked clip without confirming credits.", "audio_id"),
         ("suno_analysis", "Get song analysis.", "audio_id"),
         ("suno_stems", "List an existing split. No new separation.", "audio_id group_id"),
@@ -92,6 +101,30 @@ fn source_tools() -> V {
             if key != "query" {
                 required.push(key)
             }
+        }
+        match name {
+            "suno_library" => {
+                props["source"] = json!({"type":"string","enum":["songs","workspaces","workspace","playlists","playlist","albums","album","liked","models","voices"]});
+                props["cursor"] = json!({"type":"string"});
+                props["folder_id"] = json!({"type":"string"});
+                props["limit"] = json!({"type":"integer","minimum":1,"maximum":50});
+                props["liked"] = json!({"type":"boolean"});
+                props["downloaded"] = json!({"type":"boolean"});
+                props["visibility"] = json!({"type":"string","enum":["public","private"]});
+                props["origin"] = json!({"type":"string","enum":["upload","cover","extension","remaster"]});
+                props["collection"] = json!({"type":"string","enum":["own","shared","loved"]});
+            }
+            "suno_import" => props["format"] = json!({"type":"string","enum":["wav","mp3"]}),
+            "studio_load_draft" | "studio_load_preset" => props["id"] = json!({"type":"string"}),
+            "studio_save_draft" | "studio_save_preset" | "generation_validate" => {
+                props["provider"] = json!({"type":"string","enum":["suno","lyria"]});
+                props["prompt"] = json!({"type":"string"});
+                props["suno"] = json!({"type":"object","description":"Suno generation arguments excluding id and idempotency_key. Use description for Simple or lyrics and style for Custom."});
+                props["mode"] = json!({"type":"string","enum":["simple","custom"]});
+                props["operation"] = json!({"type":"string","enum":["create","cover","extend","split"]});
+                props["audio_id"] = json!({"type":"string"});
+            }
+            _ => {}
         }
         items.push(json!({"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}}));
     }

@@ -11,6 +11,7 @@ pub(super) enum ResultData {
     Cached(PathBuf),
     Audio(PathBuf, Vec<u8>),
     Submitted(Vec<String>),
+    Split(String),
     Failed(&'static str),
 }
 
@@ -18,17 +19,31 @@ pub(super) fn request(v: &V) -> R<bool> {
     if v["confirmed"] != true {
         return Err("Confirmation required".into());
     }
-    match (v["provider"].as_str(), v.get("prompt"), v.get("audio_id")) {
-        (Some("lyria" | "suno"), Some(_), None) => {
-            prompt(v)?;
-            Ok(true)
+    if v["provider"] == "suno"
+        && v.get("audio_id").is_some()
+        && v.get("suno").is_none()
+        && v.get("prompt").is_none()
+        && v.get("operation").is_none()
+    {
+        uid(&v["audio_id"])?;
+        if !v["format"].is_null() && !matches!(v["format"].as_str(), Some("wav" | "mp3")) {
+            return Err("Invalid audio format".into());
         }
-        (Some("suno"), None, Some(id)) => {
-            uid(id)?;
-            Ok(false)
-        }
-        _ => Err("Invalid generation request".into()),
+        return Ok(false);
     }
+    if !v["format"].is_null() {
+        return Err("Format applies only to downloads.".into());
+    }
+    if v["provider"] == "lyria"
+        && v.get("audio_id").is_none()
+        && v.get("suno").is_none()
+        && v.get("operation").is_none_or(|op| op == "create")
+    {
+        prompt(v)?;
+    } else {
+        create::payload(v, "validation")?;
+    }
+    Ok(true)
 }
 
 fn created(data: &V) -> R<ResultData> {
@@ -50,10 +65,14 @@ fn created(data: &V) -> R<ResultData> {
 
 fn provide(root: &Path, id: &str, v: &V) -> R<ResultData> {
     if v["provider"] == "suno" {
-        if v.get("audio_id").is_some() {
-            return download(&uid(&v["audio_id"])?);
+        if v.get("audio_id").is_some() && v.get("suno").is_none() {
+            return download(&uid(&v["audio_id"])?, v["format"].as_str());
         }
-        let data = fetch("audio-create", json!({"description":prompt(v)?,"idempotency_key":id}))?;
+        let (tool, args) = create::payload(v, id)?;
+        let data = fetch(tool, args)?;
+        if tool == "audio-stems-create" {
+            return Ok(ResultData::Split(uid(data.get("group_id").unwrap_or(&data["id"]))?));
+        }
         return created(&data);
     }
     if key().is_err() {
@@ -146,11 +165,13 @@ impl Journal {
             "message":"Request in progress.","created":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis()});
         job["model"] = json!(match (v["provider"].as_str(), paid) {
             (Some("lyria"), _) => "google/lyria-4",
-            (_, true) => "Suno default",
+            (_, true) => v["suno"]["model"].as_str().unwrap_or("Suno default"),
             _ => "Suno unlocked audio",
         });
-        if !paid {
-            job["audio_id"] = v["audio_id"].clone();
+        for key in ["audio_id", "operation", "format"] {
+            if !v[key].is_null() {
+                job[key] = v[key].clone();
+            }
         }
         self.store(&job)?;
         drop(guard);
@@ -161,6 +182,14 @@ impl Journal {
             Ok(ResultData::Submitted(ids)) => {
                 set(&mut job, "submitted", "Suno accepted the request. Prepare an unlocked result separately.");
                 job["audio_ids"] = json!(ids);
+                None
+            }
+            Ok(ResultData::Split(group)) => {
+                set(&mut job, "submitted", "Suno accepted the split. Retrieve the group when ready.");
+                job["group_id"] = json!(group);
+                if let Some(root) = self.dir.parent() {
+                    let _ = browser::remember(root, &uid(&v["audio_id"])?, &group);
+                }
                 None
             }
             Ok(ResultData::Failed(reason)) => {
@@ -181,7 +210,11 @@ impl Journal {
         if current["state"] != "running" {
             if current["state"] == "cancelled" && job["state"] == "submitted" {
                 let mut receipt = current;
-                receipt["audio_ids"] = job["audio_ids"].clone();
+                for key in ["audio_ids", "group_id"] {
+                    if !job[key].is_null() {
+                        receipt[key] = job[key].clone();
+                    }
+                }
                 self.store(&receipt)?;
                 return Ok(receipt);
             }
@@ -310,6 +343,28 @@ mod tests {
         assert_eq!(result["paid"], false);
         assert_eq!(result["duration_seconds"], 0.1);
         assert!(path.is_file());
+    }
+    #[test]
+    fn split_receipt_survives_restart_and_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("GenerationJobs");
+        fs::create_dir_all(&dir).unwrap();
+        let j = journal(&dir);
+        let source = Uuid::new_v4().to_string();
+        let group = Uuid::new_v4().to_string();
+        let v = json!({"provider":"suno","confirmed":true,"audio_id":source,"operation":"split","suno":{"mode":"two"}});
+        let result = j
+            .submit(&v, || {
+                j.status(true)?;
+                Ok(ResultData::Split(group.clone()))
+            })
+            .unwrap();
+        assert_eq!(result["state"], "cancelled");
+        assert_eq!(result["group_id"], group);
+        assert_eq!(result["audio_id"], source);
+        assert!(root.path().join("SunoSplits").join(source).join(group).exists());
+        assert_eq!(j.submit(&v, || panic!("resubmitted")).unwrap(), result);
+        assert_eq!(dispatch(root.path(), &json!({"op":"generation_status","id":j.id})).unwrap(), result);
     }
     #[test]
     fn cancel_racing_submission_discards_local_result() {
