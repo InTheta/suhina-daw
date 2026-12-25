@@ -332,3 +332,19 @@ An intervening edit, a tab change or a change in the hosted processor state
 can invalidate the review. Measure again before asking for new settings.
 Saving and exporting remain separate decisions. A suggested setting is not
 a guarantee that the rendered master will meet a target.
+
+## Playback diagnostics and audio consent
+
+Studio agents may propose a sample rate and engine buffer on the current
+device. The editor owner must accept in the local window. A chat instruction,
+a review ID or project access alone cannot authorize the change. Read status
+after an interruption. A changed target or output invalidates the request.
+The original restrictions on application settings still apply.
+
+An isolated playback trace may observe changes to one hosted Main processor
+during normal periodic state reads. Compare writable parameter IDs and values
+at the measurement boundaries, report read-only movement separately and keep
+the opaque state dirty indicator. Equal endpoint readings do not prove
+identical internal state. Project edits, user interaction, changed devices
+and failed reads invalidate a trace. Only the disposable runner may save the
+result to a new temporary location. Never overwrite the input.

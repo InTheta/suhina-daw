@@ -16,6 +16,7 @@ impl App {
     }
 
     pub(in crate::app) fn record_studio_work(&mut self, elapsed: Duration) {
+        self.latency_dialog();
         let Some(target) = self.studio_target() else { return };
         let running = self.session().and_then(Session::player).is_some_and(|p| p.monitor().running());
         let owner = (target, self.workspace_label(), running);
@@ -28,6 +29,7 @@ impl App {
 
     fn performance(&self, target: Target) -> Result<Value, String> {
         let session = self.session().ok_or("No session")?;
+        let snapshots = session.rack().periodic_snapshot_stats();
         let player = session.player();
         let running = player.is_some_and(|p| p.monitor().running());
         let view = self.workspace_label();
@@ -44,6 +46,9 @@ impl App {
             "output":player.and_then(|p|p.output_info()).map(|o|o.to_json()),
             "renderer_load_percent":player.map(|p|p.cpu_monitor().load_percent()),
             "plugin_misses":player.map(|p|p.plugin_misses().0),"plugin_unsent":player.map(|p|p.plugin_time().0),
+            "plugin_snapshots":{"reads":snapshots.reads,"failures":snapshots.failures,"elapsed_us":snapshots.elapsed.as_micros(),
+                "max_us":snapshots.max_elapsed.as_micros(),"changes":snapshots.changes,
+                "confirmed_changes":snapshots.confirmed_changes,"dirty":snapshots.dirty},
             "latency":master::latency(session)}))
     }
 
@@ -60,6 +65,9 @@ impl App {
         let target = self.studio_target().ok_or("Open a project first")?;
         if project != Some(target.0) && !(project.is_none() && id == "studio.state") {
             return Err("Read the active project again".into());
+        }
+        if matches!(id, "studio.latencyPropose" | "studio.latencyStatus" | "studio.latencyCancel") {
+            return self.latency_command(target, id, params);
         }
         if id == "studio.performance" {
             return self.performance(target);

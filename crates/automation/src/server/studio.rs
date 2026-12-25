@@ -28,6 +28,22 @@ pub(super) fn commands() -> Vec<Value> {
             json!({}),
             json!([]),
         ),
+        ("studio.latencyStatus", "Read the current audio latency review and outcome.", "read", json!({}), json!([])),
+        (
+            "studio.latencyPropose",
+            "Request local approval of a sample rate and engine buffer on the current device. Never applies automatically.",
+            "change",
+            json!({"sampleRate":{"type":"integer","enum":[44100,48000,88200,96000]},
+            "bufferFrames":{"type":"integer","enum":[64,128,256,480,512,1024]}}),
+            json!(["sampleRate", "bufferFrames"]),
+        ),
+        (
+            "studio.latencyCancel",
+            "Cancel a pending audio latency review.",
+            "change",
+            json!({"review":{"type":"string","pattern":"^[0-9a-f]{32}$"}}),
+            json!(["review"]),
+        ),
         ("studio.workspace", "Show a Studio workspace.", "change", json!({"view":view}), json!(["view"])),
         (
             "studio.browse",
@@ -111,6 +127,13 @@ fn valid(id: &str, p: &Value) -> bool {
     let single = fields.len() == 1;
     match id {
         "studio.performance" | "studio.state" | "studio.refresh" | "studio.stop" => fields.is_empty(),
+        "studio.latencyStatus" => fields.is_empty(),
+        "studio.latencyPropose" => {
+            fields.len() == 2
+                && matches!(p["sampleRate"].as_u64(), Some(44100 | 48000 | 88200 | 96000))
+                && matches!(p["bufferFrames"].as_u64(), Some(64 | 128 | 256 | 480 | 512 | 1024))
+        }
+        "studio.latencyCancel" => single && token(&p["review"], 32),
         "studio.collect" | "studio.browse" => browser::valid(id, p),
         "studio.workspace" => {
             single && matches!(p["view"].as_str(), Some("arrangement" | "generation" | "agents" | "mastering"))
@@ -188,6 +211,13 @@ mod tests {
     use super::*;
     #[test]
     fn reviewed_media_accepts_only_the_documented_fields() {
+        assert!(valid("studio.latencyStatus", &json!({})));
+        assert!(valid("studio.latencyPropose", &json!({"sampleRate":48000,"bufferFrames":480})));
+        assert!(!valid("studio.latencyPropose", &json!({"sampleRate":48000,"bufferFrames":480,"apply":true})));
+        assert!(!valid("studio.latencyPropose", &json!({"sampleRate":48000,"bufferFrames":0})));
+        assert!(!valid("studio.latencyApply", &json!({})));
+        assert!(valid("studio.latencyCancel", &json!({"review":"a".repeat(32)})));
+        assert!(!valid("studio.latencyCancel", &json!({"review":"bad"})));
         assert!(valid("studio.performance", &json!({})));
         assert!(!valid("studio.performance", &json!({"reset":true})));
         let file = "0123456789abcdef";
