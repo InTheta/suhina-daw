@@ -518,7 +518,7 @@ pub struct BrowserState {
     /// Why the sample waiting to preview could not be read, to show once.
     preview_error: Option<String>,
     pub scroll: f32,
-    rows: Vec<Row>,
+    rows: Arc<Vec<Row>>,
     rows_key: Option<String>,
     /// The query and filters `rows` were built for: when these change, a rebuilt list forgets
     /// the Shift anchor; opening a folder keeps it.
@@ -589,7 +589,7 @@ impl Default for BrowserState {
             preview_error: None,
             handled_press: None,
             scroll: 0.0,
-            rows: Vec::new(),
+            rows: Arc::default(),
             rows_key: None,
             rows_scope: None,
             search_job: None,
@@ -639,6 +639,12 @@ impl BrowserState {
     /// The rows as last built.
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// Keep the frame's indices stable while row actions mutate the browser.
+    /// Only a rebuild allocates a new list, even for a large search result.
+    fn frame_rows(&self) -> Arc<Vec<Row>> {
+        Arc::clone(&self.rows)
     }
 
     /// Forgets what was listed, so folders are read again (after a refresh or a change): the
@@ -910,7 +916,7 @@ impl BrowserState {
             if self.studio.source == self.studio_source() && !self.studio.entries.is_empty() {
                 self.set_rows(self.studio_rows());
             } else {
-                self.rows.clear();
+                self.rows = Arc::default();
             }
             return Ok(());
         }
@@ -983,7 +989,7 @@ impl BrowserState {
     }
 
     fn set_rows(&mut self, rows: Vec<Row>) {
-        self.rows = rows;
+        self.rows = Arc::new(rows);
         // What is no longer listed is no longer selected.
         let listed: HashSet<&str> = self.rows.iter().map(|r| r.item.key.as_str()).collect();
         // A rebuilt list may still hold the anchor's row (opening a folder keeps it); one that
@@ -1528,6 +1534,27 @@ pub fn duration_text(seconds: f64) -> String {
     let minutes = (seconds / 60.0).floor();
     let rest = seconds - minutes * 60.0;
     format!("{}:{:02}", minutes as u64, rest.floor() as u64)
+}
+
+#[cfg(test)]
+#[test]
+fn browser_frames_share_rows_until_the_next_rebuild() {
+    let mut state = BrowserState::default();
+    let row = Row {
+        item: heading("one", "First"),
+        depth: 0,
+        opens: false,
+        open: false,
+        context: None,
+        columns: None,
+        node: None,
+    };
+    state.set_rows(vec![row; 2048]);
+    let first = state.frame_rows();
+    assert!(Arc::ptr_eq(&first, &state.frame_rows()));
+    state.set_rows(Vec::new());
+    assert!(state.rows().is_empty());
+    assert_eq!(first.len(), 2048);
 }
 
 #[cfg(test)]

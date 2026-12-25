@@ -1084,7 +1084,7 @@ fn results_view(
         area = area.intersect(Rect::from_min_max(Pos2::new(area.left(), strip.bottom() + 2.0), area.max));
     }
     let painter = ui.painter_at(area);
-    let rows: Vec<Row> = state.rows().to_vec();
+    let rows = state.frame_rows();
     let previous_menu = state.open_row_menu.take();
     // The drop targets are this frame's own, cleared before an empty list returns: a target
     // an outside change emptied the list under would otherwise still take the drop
@@ -1287,7 +1287,7 @@ fn results_view(
             drag = Some(index);
             state.handled_press = None;
         }
-        let item = row.item.clone();
+        let item = &row.item;
         // Clicks inside the menu do not close it: its Tag submenu holds the field a new tag
         // is typed into (egui's default closes a menu on a click inside it too). A heading
         // (Instruments, Effects, Plug-ins) is no item and has no menu: a right-click on it
@@ -1317,7 +1317,7 @@ fn results_view(
             let popup = egui::Popup::context_menu(&response)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
-                    row_menu(ui, &item, &tags, state, projects, out, previous_menu == Some(menu_id));
+                    row_menu(ui, item, &tags, state, projects, out, previous_menu == Some(menu_id));
                 });
             if popup.is_some() {
                 open_menu = Some(menu_id);
@@ -1411,7 +1411,7 @@ fn results_view(
         if state.preview_active_for(&row.item.key) {
             stop_preview(state, projects);
         } else {
-            start_preview(state, projects, settings, selected_track, &row.item.clone(), 0.0, out);
+            start_preview(state, projects, settings, selected_track, &row.item, 0.0, out);
         }
     }
     if let Some(index) = drag

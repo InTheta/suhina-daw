@@ -226,14 +226,13 @@ impl Explorer {
     }
 
     fn sync_selection(&mut self, state: &BrowserState, studio: &mut Studio) -> Result<(), String> {
-        let selected: Vec<_> = state.selected.iter().map(|i| i.key.clone()).collect();
-        if self.selection == selected {
+        if self.selection.iter().eq(state.selected.iter().map(|i| &i.key)) {
             return Ok(());
         }
-        if selected.is_empty() && self.selection.iter().any(|key| self.files.contains_key(key)) {
+        if state.selected.is_empty() && self.selection.iter().any(|key| self.files.contains_key(key)) {
             studio.take_command("studio.select", &json!({"files":[]}))?;
         }
-        self.selection = selected;
+        self.selection = state.selected.iter().map(|i| i.key.clone()).collect();
         let mut rows = self.selection.iter().filter_map(|k| self.files.get(k));
         let Some((take, file)) = rows.next() else { return Ok(()) };
         let files: Vec<_> = std::iter::once(file).chain(rows.filter(|(t, _)| t == take).map(|(_, id)| id)).collect();

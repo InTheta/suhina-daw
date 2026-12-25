@@ -35,6 +35,13 @@ fn provider(job: &Value) -> &str {
 }
 
 impl Studio {
+    // Only an approval or a reviewable job can be invalidated by an edit.
+    // Avoid serializing the entire editor twice per frame while composing.
+    fn reviewed_request(&self) -> Option<Value> {
+        let state = self.jobs.current.as_ref().and_then(|j| j["state"].as_str());
+        (self.confirmed || matches!(state, Some("draft" | "confirmed"))).then(|| self.editor_request())
+    }
+
     pub(in crate::app) fn job_panel(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().id_salt("generation-jobs").auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6., 5.);
@@ -55,7 +62,7 @@ impl Studio {
                             }
                         }
                     });
-                    let before = self.editor_request();
+                    let before = self.reviewed_request();
                     if self.jobs.suno {
                         self.suno_settings(ui);
                     } else {
@@ -79,7 +86,7 @@ impl Studio {
                             ui.small(format!("{} / 4000", self.prompt.chars().count()));
                         });
                     }
-                    if self.editor_request() != before {
+                    if before.is_some_and(|request| self.editor_request() != request) {
                         self.invalidate_job();
                     }
                     ui.horizontal_wrapped(|ui| {
@@ -208,7 +215,7 @@ impl Studio {
         let busy = self.jobs.busy();
         let wait = busy.then_some("A request is in progress");
         let paid = job["paid"].as_bool().unwrap_or(true);
-        let same_request = self.matches_editor(job);
+        let same_request = matches!(state, "draft" | "confirmed") && self.matches_editor(job);
         let approval = wait.or_else(|| if job["suno"].is_object() { self.unsupported() } else { None });
         if !same_request && matches!(state, "draft" | "confirmed") {
             ui.colored_label(warning_ink(), "The prompt or provider changed. Cancel and review a new draft.");
@@ -335,6 +342,28 @@ mod tests {
             .allow_missing_glyphs()
             .with_size(egui::vec2(246., 730.))
             .build_ui_state(|ui, studio: &mut Studio| studio.job_panel(ui), s)
+    }
+
+    #[test]
+    fn composing_skips_request_snapshots_but_edits_still_invalidate_review() {
+        let mut studio = Studio::default();
+        assert!(studio.reviewed_request().is_none());
+        for state in ["complete", "running", "unknown", "cancelled"] {
+            studio.jobs.current = Some(json!({"state":state}));
+            assert!(studio.reviewed_request().is_none());
+        }
+        for state in ["draft", "confirmed"] {
+            let mut h = panel(json!({"id":"job","state":state,"provider":"lyria","prompt":"Quiet piano"}));
+            h.run();
+            assert!(h.state().reviewed_request().is_some());
+            h.get_by_label("Music prompt").click();
+            h.get_by_label("Music prompt").type_text("x");
+            h.run();
+            assert!(h.state().jobs.current.is_none());
+        }
+        studio.jobs.current = None;
+        studio.confirmed = true;
+        assert!(studio.reviewed_request().is_some());
     }
 
     #[test]
