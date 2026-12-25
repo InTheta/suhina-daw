@@ -156,12 +156,14 @@ impl Editor {
         if op.is_empty() && !self.custom {
             field(ui, v, "description", "Description", 3);
             ui.small("Reference audio IDs · up to 10, comma separated");
-            if text_input(
+            let reference = text_input(
                 ui,
                 egui::TextEdit::singleline(&mut self.references).desired_width(ui.available_width()).char_limit(1024),
-            )
-            .changed()
-            {
+            );
+            reference.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Reference song IDs")
+            });
+            if reference.changed() {
                 self.source_name.clear();
             }
         } else {

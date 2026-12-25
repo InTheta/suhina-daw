@@ -4815,14 +4815,21 @@ fn studio_workspace_headers_clear_transport_at_multiple_widths() {
         crate::kit::theme::install(&h.ctx);
         h.run();
         for (page, header) in
-            [("Agents", "Agent connection"), ("Generation", "Suno library"), ("Mastering", "Signal chain")]
+            [("Agents", "Agent connection"), ("Generation", "Return to clip / devices"), ("Mastering", "Signal chain")]
         {
             h.get_by_label(page).click();
             h.run();
             let tab = h.get_by_label(page).rect();
             let heading = h.get_by_label(header).rect();
-            let targets = ["Play", "Stop", "Record into the arrangement", "Undo", "Main level: silent"]
-                .map(|name| h.get_by_label(name).rect());
+            let names: &[&str] = if page == "Generation" {
+                assert!(h.state().engineer.creating());
+                assert!(h.state().settings.browser_open);
+                assert!(h.state().detail_open);
+                &["Play", "Stop", "Record into the arrangement"]
+            } else {
+                &["Play", "Stop", "Record into the arrangement", "Undo", "Main level: silent"]
+            };
+            let targets: Vec<_> = names.iter().map(|name| h.get_by_label(name).rect()).collect();
             for (i, r) in targets.iter().enumerate() {
                 assert!(
                     r.left() >= 0. && r.right() <= width && r.top() >= tab.bottom() && r.bottom() <= heading.top(),

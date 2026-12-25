@@ -86,7 +86,9 @@ mod tests {
     fn cue_uses_the_sample_voice_and_pending_audio_cannot_follow_a_tab_switch() {
         let mut app = App::new();
         let ctx = Context::default();
-        super::super::toggle(&ctx);
+        app.engineer.studio_enabled = true;
+        app.settings.browser_open = true;
+        app.browser.place = Some(crate::browser::Place::Studio("takes"));
         let project = blank_project();
         let mut renderer = Renderer::stopped(&project, &AudioPool::new(), 48000, suhina_session::devices()).unwrap();
         let mut session = Session::new(project);

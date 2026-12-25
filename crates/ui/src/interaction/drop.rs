@@ -142,6 +142,11 @@ pub struct BrowserItem {
 
 impl BrowserItem {
     pub fn item(&self) -> Option<Item> {
+        // A virtual browser row has no filesystem identity, even when the key
+        // could parse as a relative path.
+        if self.kind == ItemKind::Heading && self.key.starts_with("studio:") {
+            return None;
+        }
         Item::parse(&self.key)
     }
 
