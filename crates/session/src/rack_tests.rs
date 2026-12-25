@@ -101,7 +101,7 @@ fn export_gather_consumes_a_detached_reply_without_using_the_cached_state() {
     let mut rack = detached_gather();
     let fresh = SavedState::from(vec![2]);
     rack.returned_sender
-        .send(Returned { key: 1, generation: 0, control: None, done: Done::Saved(Some(fresh.clone())) })
+        .send(Returned { key: 1, generation: 0, control: None, done: Done::Saved(Some(fresh.clone()), None) })
         .unwrap();
     assert!(rack.gather_states(Instant::now() + SAVE_WAIT));
     assert_eq!(rack.known_states().get(&1), Some(&fresh));
@@ -111,12 +111,45 @@ fn export_gather_consumes_a_detached_reply_without_using_the_cached_state() {
 #[test]
 fn export_gather_names_a_failed_read_before_using_its_fallback() {
     let mut rack = detached_gather();
-    rack.returned_sender.send(Returned { key: 1, generation: 0, control: None, done: Done::Saved(None) }).unwrap();
+    rack.returned_sender
+        .send(Returned { key: 1, generation: 0, control: None, done: Done::Saved(None, None) })
+        .unwrap();
     // A normal frame may receive the reply before the export pumps its gather.
     rack.take_returned(&mut Vec::new());
     assert!(rack.gather_states(Instant::now() + SAVE_WAIT));
     assert_eq!(rack.known_states().get(&1), Some(&SavedState::from(vec![1])));
     assert!(rack.notices.iter().any(|n| n.contains("Test instrument") && n.contains("failed")), "{:?}", rack.notices);
+}
+
+#[test]
+fn periodic_reads_count_transitions_and_time_without_counting_missing_states_as_edits() {
+    let mut stats = PeriodicSnapshotStats::default();
+    let a = SavedState::from(vec![1]);
+    let b = SavedState { controller: Some(vec![2]), ..a.clone() };
+    let ms = Duration::from_millis;
+    stats.record(ms(1), None, Some(&a));
+    stats.record(ms(2), Some(&a), Some(&b));
+    stats.record(ms(3), Some(&b), Some(&b));
+    stats.record(ms(8), Some(&b), None);
+    stats.record(ms(4), Some(&b), Some(&a));
+    assert_eq!(stats.reads, 5);
+    assert_eq!(stats.failures, 1);
+    assert_eq!(stats.elapsed, ms(18));
+    assert_eq!(stats.max_elapsed, ms(8));
+    assert_eq!(stats.changes, 2);
+}
+
+#[test]
+fn benchmark_parameters_refuse_open_editors_and_pending_listings() {
+    let mut rack = Rack::default();
+    for (editor_open, listing) in [(true, false), (false, true)] {
+        let mut instance = Instance::new(PluginStatus::Running, None, 0);
+        instance.editor_open = editor_open;
+        instance.listing = listing;
+        rack.instances.insert(1, instance);
+        let error = rack.benchmark_parameters(1).unwrap_err();
+        assert!(error.message.contains("editor is open"));
+    }
 }
 
 #[test]

@@ -159,6 +159,10 @@ impl Master {
             self.position = p.position();
         }
     }
+    pub(super) fn monitor_open(&self) -> bool {
+        self.player.is_some()
+    }
+
     fn playing(&self) -> bool {
         self.player.as_ref().is_some_and(Player::playing)
     }

@@ -276,7 +276,8 @@ enum Done {
     Closed(Result<(), String>),
     /// Its state was read (now and then, for a restart, and to notice changes made in its
     /// editor); `None` when it did not answer.
-    Saved(Option<SavedState>),
+    /// Only periodic reads carry the time spent in the worker's save_state call.
+    Saved(Option<SavedState>, Option<Duration>),
     /// It was stopped; its last state, for when it starts again.
     Stopped(Option<SavedState>),
     /// Its ARA document was brought in line with its track's clips.
@@ -775,6 +776,40 @@ impl Instance {
     }
 }
 
+/// Cumulative diagnostics for one rack. Reading these never queries a host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeriodicSnapshotStats {
+    /// Periodic worker replies accepted by the current instances, including failed reads.
+    pub reads: u64,
+    /// Replies where the host did not return state.
+    pub failures: u64,
+    /// Total wall time in those calls. Concurrent reads overlap.
+    pub elapsed: Duration,
+    /// Longest individual periodic call.
+    pub max_elapsed: Duration,
+    /// Periodic states differing from the same instance's previous successful state.
+    /// Opaque bytes can change without a user edit.
+    pub changes: u64,
+    /// Confirmed plug-in revisions from all reads, including after the first unsaved edit.
+    pub confirmed_changes: u64,
+    /// Whether a confirmed plug-in edit remains unsaved.
+    pub dirty: bool,
+}
+
+impl PeriodicSnapshotStats {
+    fn record(&mut self, elapsed: Duration, previous: Option<&SavedState>, current: Option<&SavedState>) {
+        self.reads = self.reads.saturating_add(1);
+        if current.is_none() {
+            self.failures = self.failures.saturating_add(1);
+        }
+        self.elapsed = self.elapsed.saturating_add(elapsed);
+        self.max_elapsed = self.max_elapsed.max(elapsed);
+        if previous.zip(current).is_some_and(|(before, after)| before != after) {
+            self.changes = self.changes.saturating_add(1);
+        }
+    }
+}
+
 /// The plug-ins one project runs, while it plays.
 pub struct Rack {
     env: Option<std::sync::Arc<PluginEnv>>,
@@ -801,6 +836,7 @@ pub struct Rack {
     saved: Instant,
     /// How often running plug-ins' states are read: [`SAVE_EVERY`], shorter in tests.
     save_every: Duration,
+    periodic: PeriodicSnapshotStats,
     /// The window editors open over (owned by it), when the session runs in one.
     owner: Option<u64>,
     /// Editors open embedded in that window's device panel rather than in windows of their own.
@@ -878,6 +914,7 @@ impl Default for Rack {
             edit_check: None,
             saved: Instant::now(),
             save_every: SAVE_EVERY,
+            periodic: PeriodicSnapshotStats::default(),
             owner: None,
             embed: false,
             edits: PluginEdits::default(),
@@ -1351,7 +1388,7 @@ impl Rack {
             let Returned { key, generation, control, done } = returned;
             // An export's gather keeps the reads' answers where they land, whether the
             // instances are still in or were stopped out from under the reads.
-            if let Done::Saved(state) = &done
+            if let Done::Saved(state, _) = &done
                 && let Some(gather) = self.state_gather.as_mut()
                 && gather.out.contains(&key)
             {
@@ -1416,11 +1453,16 @@ impl Rack {
                         }
                         Done::Listed(list) => instance.list_done(list, Instant::now()),
                         Done::Texts(id, values, texts) => instance.texts_done(id, &values, texts),
-                        Done::Saved(Some(state)) => {
-                            self.edits.read(key, &state);
-                            instance.last_state = Some(state);
+                        Done::Saved(state, elapsed) => {
+                            if let Some(elapsed) = elapsed {
+                                self.periodic.record(elapsed, instance.last_state.as_ref(), state.as_ref());
+                            }
+                            if let Some(state) = state {
+                                self.edits.read(key, &state);
+                                instance.last_state = Some(state);
+                            }
                         }
-                        Done::Saved(None) | Done::Stopped(_) => {}
+                        Done::Stopped(_) => {}
                     }
                     instance.control = Some(control);
                 }
@@ -2522,7 +2564,11 @@ impl Rack {
         }
         // Kept by the control half for a restart; read where waiting does not matter.
         for key in to_save {
-            let _busy_then_next_time = self.lend(key, read_state);
+            let _busy_then_next_time = self.lend(key, |control| {
+                let start = Instant::now();
+                let state = control.save_state().ok();
+                Done::Saved(state, Some(start.elapsed()))
+            });
         }
         reroute
     }
@@ -2579,6 +2625,11 @@ impl Rack {
             let _gone = sender.send(Started { key, generation, result, first_state: None, listed });
         });
         spawned.map(|_| ()).map_err(|e| CommandError::new(format!("could not restart the plug-in: {e}")))
+    }
+
+    /// Snapshot of periodic read timings and plug-in edits without starting a state read.
+    pub fn periodic_snapshot_stats(&self) -> PeriodicSnapshotStats {
+        PeriodicSnapshotStats { confirmed_changes: self.edits.revision(), dirty: self.edited(), ..self.periodic }
     }
 
     /// Postpone the periodic state read for one interval in an isolated playback
@@ -2645,6 +2696,15 @@ impl Rack {
             }
         }
         Ok(())
+    }
+
+    /// Query the host directly for an isolated benchmark without reading or replacing
+    /// the panel's cache. Do not interfere with an open editor or a pending listing.
+    pub fn benchmark_parameters(&mut self, key: u64) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
+        if self.instances.get(&key).is_some_and(|i| i.editor_open || i.listing) {
+            return Err("the plug-in editor is open or its parameters are being listed".into());
+        }
+        self.running(key)?.params().map_err(|e| CommandError::new(e.to_string()))
     }
 
     /// The parameters of the plug-in device `key` as its plug-in lists them now (it waits for
@@ -2715,7 +2775,7 @@ impl Rack {
             let params = control.params().ok();
             let capture = state.clone().zip(params).map(|(state, params)| crate::AraCapture { state, params });
             let _unheard = send.send(capture);
-            Done::Saved(state)
+            Done::Saved(state, None)
         })?;
         Ok(Some(answer))
     }
@@ -2932,7 +2992,7 @@ fn missing_notice(env: &PluginEnv, missing: &[String]) -> String {
 
 /// Reads a plug-in's state; its control half keeps it for a restart.
 fn read_state(control: &mut Plugin) -> Done {
-    Done::Saved(control.save_state().ok())
+    Done::Saved(control.save_state().ok(), None)
 }
 
 /// Starts a plug-in on a thread of its own and sends the result.

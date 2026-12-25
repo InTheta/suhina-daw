@@ -336,3 +336,31 @@ and error before continuing.
 
 No proposal data is added to the project file. The reviewed native devices
 and supported plug-in parameters use the standard Suhina session model.
+
+## Review an audio latency change
+
+Use the current active project ID and a fresh project.info. Call
+`studio.latencyStatus` with an empty object. With a saved project, transport
+stopped and no monitoring, recording, preview or editor task in progress,
+`studio.latencyPropose` takes e.g. `{"sampleRate":48000,"bufferFrames":480}`.
+The agent cannot apply the review. A local user chooses Apply or Decline.
+Cancel a pending request with `studio.latencyCancel` and its exact `review`.
+The review expires after two minutes. Always read status before another
+request. After approval verify the actual route, sample rate, engine block
+and callback period in `studio.performance`. A different driver period can
+be normal. For a failed restore, check Settings > Audio before playback.
+Review tokens are not credentials and do not survive restart.
+
+## Trace hosted state during normal backups
+
+Append `--trace-state --scenario ozone --buffer 480` to the benchmark command
+with a validated local fixture. The full duration and normal automatic reads
+are required. Do not interact with the isolated editor. The trace queries
+a single hosted Main processor before and after the timed window. Check
+`stats.snapshot_trace` for periodic worker times in microseconds, byte
+transitions, dirty status and the IDs of changed writable parameters.
+`state_drift` marks a state difference without a writable parameter delta.
+`parameter_change` and `no_snapshot` do not qualify as stable comparisons.
+The runner saves a dirty, successfully traced session under a new temporary
+directory before closing it. It never rewrites the source fixture.
+`studio.performance` exposes cumulative plugin_snapshots without a host query.

@@ -8,6 +8,7 @@ use crate::kit::{
 };
 use suhina_engine::model::TrackId;
 
+mod latency;
 mod live_rows;
 mod preview;
 mod remote;
@@ -26,6 +27,7 @@ enum View {
 
 #[derive(Default)]
 pub(in crate::app) struct Workspace {
+    latency: Option<latency::Proposal>,
     pub(super) preview_peak: Option<f32>,
     tab_ids: [Option<egui::Id>; 4],
     view: View,
