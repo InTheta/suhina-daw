@@ -76,7 +76,31 @@ fn keys(id: &str, params: &Value) -> Result<(), String> {
     Ok(())
 }
 
+type BrowserFile = (String, String, String, bool, String, String, Option<BrowserItem>);
 impl Studio {
+    pub(in crate::app) fn browser_revision(&self) -> u64 {
+        self.revision
+    }
+    pub(in crate::app) fn browser_files(&self) -> Vec<BrowserFile> {
+        self.takes
+            .iter()
+            .flat_map(|(take, rows)| {
+                let id = opaque(take);
+                rows.iter().enumerate().map(move |(index, row)| {
+                    (
+                        id.clone(),
+                        opaque((self.destination, take, index, &row.path, row.stamp)),
+                        take.name.clone(),
+                        take.full_mix,
+                        row.metadata["source"].as_str().unwrap_or_default().to_owned(),
+                        row.name.clone(),
+                        if row.unavailable.is_none() { row.item.clone() } else { None },
+                    )
+                })
+            })
+            .collect()
+    }
+
     pub(in crate::app) fn remote_notice(&self) -> String {
         display(&self.notice)
     }

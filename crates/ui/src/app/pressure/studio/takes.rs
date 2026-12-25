@@ -211,6 +211,7 @@ impl Studio {
         if select.is_some() {
             self.library = Default::default();
         }
+        self.revision = self.revision.wrapping_add(1);
         self.takes.clear();
         let mut seen = std::collections::HashSet::new();
         for (take, file) in rows.iter().take(2048).filter_map(TakeFile::read) {
