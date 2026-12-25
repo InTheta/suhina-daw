@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, generated parameter panel, Configure, hidden parameters, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
 type: spec
 status: current
-last_verified: 2026-12-24
+last_verified: 2026-12-25
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -449,7 +449,7 @@ answering a class query before the entry has run crashes them (a null dereferenc
 module), which a scan would then report as a crash while loading.
 
 the state handed to the engine is the component's. `test:vst3`, a gain with a separate
-controller built into the host, plays the part of `test:clap`; `test:vst3-gate` is the same plug-in whose state reads alone honour the tests' state-read gate (`SUHINA_TEST_PLUGIN_STATE_GATE`), so a test that holds reads runs it in a host process of its own and no other test's reads are held. **Class ids** are written as
+controller built into the host, plays the part of `test:clap`; `test:vst3-gate` is the same plug-in whose state reads alone honour the tests' state-read gate (`SUHINA_TEST_PLUGIN_STATE_GATE`), so a test that holds reads runs it in a host process of its own and no other test's reads are held; `test:vst3-late` has no parameters the first time it is asked for them, like a plug-in that lists them late. **Class ids** are written as
 the SDK writes them (`moduleinfo.json`, the model): on Windows the first three fields of the
 COM GUID layout are turned back into numbers, so the text matches across scanning, the
 module's own description and imported projects.
