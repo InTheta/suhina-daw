@@ -1,6 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Opt-in desktop playback capture. All aggregation and file I/O run outside the callback.
+mod trace;
 use super::{Context, Duration, Engineer, Instant, Session, Value, json};
 use crate::app::View;
 use std::path::PathBuf;
@@ -24,6 +25,8 @@ pub(in crate::app) struct Benchmark {
     frames: Vec<u64>,
     renderer_load: Vec<u64>,
     defer_snapshot: bool,
+    trace_state: bool,
+    identity: Option<(u64, u64)>,
 }
 
 struct Baseline {
@@ -31,6 +34,7 @@ struct Baseline {
     counters: [u64; 4],
     output: suhina_session::OutputInfo,
     devices: Vec<Value>,
+    trace: Option<trace::Trace>,
 }
 
 impl Benchmark {
@@ -56,6 +60,8 @@ impl Benchmark {
             warmup: seconds("PRESSURE_BENCH_WARMUP", 10)?,
             duration: seconds("PRESSURE_BENCH_SECONDS", 60)?,
             launched: None,
+            identity: None,
+            trace_state: std::env::var("PRESSURE_BENCH_TRACE").as_deref() == Ok("1"),
             running: None,
             baseline: None,
             frames: Vec::new(),
@@ -70,12 +76,21 @@ impl Benchmark {
             if source.canonicalize().ok().as_ref() != Some(&self.project) || s.has_unsaved_changes() {
                 return Err("Expected an unmodified benchmark project".into());
             }
+            if self.trace_state && (self.scenario != "ozone" || self.defer_snapshot) {
+                return Err("Trace needs a normal hosted playback run".into());
+            }
+            self.identity = Some((s.studio_identity(), s.change_count()));
             self.project = source.to_owned();
             s.execute("transport.play", &json!({})).map_err(|e| e.to_string())?;
             self.launched = Some(now);
             return Ok(None);
         };
-        if s.source() != Some(self.project.as_path()) || s.has_unsaved_changes() {
+        let tracing = self.baseline.as_ref().is_some_and(|b| b.trace.is_some());
+        if self.identity != Some((s.studio_identity(), s.change_count()))
+            || s.source() != Some(self.project.as_path())
+            || s.has_unsaved_project_edits()
+            || (!tracing && s.has_unsaved_changes())
+        {
             return Err("Project changed during measurement".into());
         }
         if self.defer_snapshot {
@@ -94,6 +109,7 @@ impl Benchmark {
         {
             return Ok(None);
         }
+        let trace = if self.trace_state && self.baseline.is_none() { Some(trace::Trace::begin(s)?) } else { None };
         let initial = self.baseline.is_none().then(|| main_devices(s));
         let player = s.player().ok_or("No player")?;
         let o = player.output_info().ok_or("No active output")?;
@@ -108,6 +124,7 @@ impl Benchmark {
                 counters: counts,
                 output: o,
                 devices: initial.unwrap_or_default(),
+                trace,
             });
             return Ok(None);
         };
@@ -133,7 +150,9 @@ impl Benchmark {
             .filter(|d| d["enabled"] == true && d["plugin_status"] == "running")
             .filter_map(|d| d["plugin_delay_frames"].as_u64())
             .sum();
+        let diagnostics = base.trace.as_ref().map(|t| t.finish(s)).transpose()?;
         Ok(Some(json!({
+            "snapshot_trace":diagnostics,
             "ok": true, "error": null, "measured_seconds": now.duration_since(base.start).as_secs_f64(),
             "requested_sample_rate": o.requested_sample_rate, "requested_buffer_frames": o.requested_buffer_frames,
             "sample_rate": o.sample_rate, "buffer_frames": o.buffer_frames, "block_frames": o.engine_block,
@@ -147,6 +166,21 @@ impl Benchmark {
             "ui_frames": self.frames.len(), "ui_frame_max_us": self.frames.iter().max().copied(), "ui_frame_p95_us": p95(&mut self.frames),
             "main_devices": devices, "plugin_delay_frames": delay
         })))
+    }
+
+    fn finish_copy(&mut self, s: &mut Session) -> Result<(), String> {
+        if self.identity != Some((s.studio_identity(), s.change_count())) || s.source() != Some(self.project.as_path())
+        {
+            return Err("Target changed".into());
+        }
+        s.execute("transport.stop", &json!({})).map_err(|e| e.to_string())?;
+        let dir = self.output.with_extension("snapshot");
+        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        self.project = s.save(&dir.join("observed.suhina"), false).map_err(|e| e.to_string())?;
+        if s.has_unsaved_changes() {
+            return Err("Hosted state changed again during save".into());
+        }
+        Ok(())
     }
 
     fn publish(&self, mut report: Value) -> std::io::Result<()> {
@@ -227,13 +261,26 @@ impl Engineer {
             *shown = View::Arrangement;
             self.studio.refresh_plugins = mastering;
         }
-        let result =
-            if self.workspace.benchmark_view(mastering, start) && *shown == View::Arrangement && !super::visible(ctx) {
-                b.tick(s, Instant::now())
-            } else {
-                Err("Workspace changed during measurement".into())
-            };
-        let report = match result {
+        let interaction = b.trace_state
+            && ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key { pressed: true, .. }
+                            | egui::Event::PointerButton { pressed: true, .. }
+                            | egui::Event::Text(_)
+                    )
+                })
+            });
+        let result = if interaction {
+            Err("Input during isolated trace".into())
+        } else if self.workspace.benchmark_view(mastering, start) && *shown == View::Arrangement && !super::visible(ctx)
+        {
+            b.tick(s, Instant::now())
+        } else {
+            Err("Workspace changed during measurement".into())
+        };
+        let mut report = match result {
             Ok(None) => {
                 self.benchmark = Some(b);
                 ctx.request_repaint_after(Duration::from_millis(100));
@@ -242,6 +289,18 @@ impl Engineer {
             Ok(Some(report)) => report,
             Err(e) => json!({"ok":false, "error":e}),
         };
+        // Keep normal close protection. If the hosted processor dirtied the isolated
+        // copy, preserve it in a fresh directory under the runner's temporary profile.
+        // A failed save never clears the dirty flag or requests a close.
+        if b.trace_state && report["ok"] == true && s.has_unsaved_changes() && !s.has_unsaved_project_edits() {
+            match b.finish_copy(s) {
+                Ok(()) => report["saved_disposable_state"] = json!(true),
+                Err(e) => {
+                    report["ok"] = json!(false);
+                    report["error"] = json!(e);
+                }
+            }
+        }
         if let Err(e) = b.publish(report) {
             eprintln!("Unable to write benchmark report: {e}");
         }

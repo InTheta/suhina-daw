@@ -152,9 +152,9 @@ pub use projects::{
     policy, project_commands,
 };
 pub use rack::{
-    BlockCounts, Hosted, LoadedPlugin, OfflineDevice, OfflinePlugins, ParamTexts, PluginEnv, PluginProgress,
-    PluginReport, PluginStatus, ProcessGroup, Rack, START_TIMEOUT, is_instrument, plugin_group, start_offline,
-    start_offline_device,
+    BlockCounts, Hosted, LoadedPlugin, OfflineDevice, OfflinePlugins, ParamTexts, PeriodicSnapshotStats, PluginEnv,
+    PluginProgress, PluginReport, PluginStatus, ProcessGroup, Rack, START_TIMEOUT, is_instrument, plugin_group,
+    start_offline, start_offline_device,
 };
 pub use recording::{COUNT_IN_BARS, LiveTake, RECORDED_FOLDER};
 pub use relink::COLLECTED;
@@ -2011,7 +2011,13 @@ impl Session {
     /// plug-in's editor (noticed as its state is read now and then; see
     /// [`Rack::check_edits`]).
     pub fn has_unsaved_changes(&self) -> bool {
-        self.history.changes != self.history.saved_at || self.plugins.edited()
+        self.has_unsaved_project_edits() || self.plugins.edited()
+    }
+
+    /// Unsaved project history changes, independent of opaque plug-in state.
+    /// Use [`Self::has_unsaved_changes`] for save prompts.
+    pub fn has_unsaved_project_edits(&self) -> bool {
+        self.history.changes != self.history.saved_at
     }
 
     /// Saves the project as a Suhina project at `path` (`.suhina` is added when it does not end
@@ -2796,6 +2802,22 @@ mod tests {
         for _ in 0..2 {
             session.plugins.edits.read(key, &SavedState::from(vec![byte]));
         }
+    }
+
+    #[test]
+    fn project_and_plugin_edits_are_observable_independently() {
+        let mut session = Session::new(blank_project());
+        read_twice(&mut session, 7, 1);
+        read_twice(&mut session, 7, 2);
+        assert!(session.rack().periodic_snapshot_stats().dirty);
+        assert!(!session.has_unsaved_project_edits());
+        read_twice(&mut session, 7, 3);
+        let stats = session.rack().periodic_snapshot_stats();
+        assert_eq!(stats.confirmed_changes, 2);
+        assert_eq!(stats.reads, 0);
+        session.execute("track.add", &json!({ "kind": "audio" })).unwrap();
+        assert!(session.has_unsaved_project_edits());
+        assert_eq!(session.rack().periodic_snapshot_stats(), stats);
     }
 
     #[test]

@@ -66,6 +66,17 @@ fn classify(stats: &V, scenario: &str, view: &str, buffer: u32) -> &'static str 
     {
         return "unverified_plugin";
     }
+    if let Some(t) = stats.get("snapshot_trace").filter(|v| !v.is_null()) {
+        if !t["changed_ids"].as_array().is_some_and(Vec::is_empty) {
+            return "parameter_change";
+        }
+        if t["reads"].as_u64().unwrap_or_default() == 0 {
+            return "no_snapshot";
+        }
+        if t["dirty"] == true || t["changes"].as_u64().unwrap_or_default() > 0 {
+            return "state_drift";
+        }
+    }
     "measured"
 }
 
@@ -107,6 +118,7 @@ struct Run<'a> {
     buffer: u32,
     warmup: u64,
     seconds: u64,
+    trace: bool,
 }
 
 impl Run<'_> {
@@ -123,6 +135,7 @@ impl Run<'_> {
             .arg(folder.path())
             .arg(self.project)
             .env("PRESSURE_STUDIO", "1")
+            .env("PRESSURE_BENCH_TRACE", if self.trace { "1" } else { "0" })
             .env("PRESSURE_BENCH_PROJECT", self.project)
             .env("PRESSURE_BENCH_OUTPUT", &output)
             .env("PRESSURE_BENCH_SCENARIO", self.scenario)
@@ -135,6 +148,9 @@ impl Run<'_> {
             return Err("No desktop report".into());
         }
         let mut stats: V = serde_json::from_slice(&fs::read(output)?)?;
+        if self.trace && stats["ok"] == true && !stats["snapshot_trace"].is_object() {
+            return Err("Desktop does not support state tracing".into());
+        }
         if let Err(e) = outcome {
             if !stats.is_object() {
                 return Err(e);
@@ -193,9 +209,14 @@ pub(super) fn run() -> R<()> {
     let (mut fixture, mut cli, mut scenario, mut view, mut buffer) = (None, None, None, None, None);
     let mut smoke = false;
     let mut short = false;
+    let mut trace = false;
     let mut matrix = false;
     let mut profile = env::var_os("APPDATA").map(|p| PathBuf::from(p).join("Suhina"));
     while let Some(flag) = args.next() {
+        if flag == "--trace-state" {
+            trace = true;
+            continue;
+        }
         if flag == "--short" {
             short = true;
             continue;
@@ -218,6 +239,14 @@ pub(super) fn run() -> R<()> {
             "--buffer" if (64..=4096).contains(&value.parse::<u32>()?) => buffer = Some(value.parse::<u32>()?),
             _ => return Err("Unknown benchmark option or invalid selection".into()),
         }
+    }
+    if trace
+        && (short
+            || smoke
+            || scenario.as_deref() != Some("ozone")
+            || env::var("PRESSURE_BENCH_DEFER_SNAPSHOT").as_deref() == Ok("1"))
+    {
+        return Err("--trace-state requires --scenario ozone and full playback with normal snapshots".into());
     }
     if short && smoke {
         return Err("Choose either --short or --smoke".into());
@@ -297,6 +326,7 @@ pub(super) fn run() -> R<()> {
                                 buffer: frames,
                                 warmup,
                                 seconds,
+                                trace,
                             };
                             match run.measure() {
                                 Ok(stats) => {
@@ -377,6 +407,14 @@ mod tests {
             "buffer_frames":256,"block_frames":128,"callbacks":12,"ui_frames":4});
         assert_eq!(classify(&stats, "dry", "mastering", 128), "unsupported");
         assert_eq!(classify(&stats, "dry", "mastering", 256), "measured");
+        let mut diagnostic = stats.clone();
+        diagnostic["snapshot_trace"] = json!({"reads":0,"changed_ids":[]});
+        assert_eq!(classify(&diagnostic, "dry", "mastering", 256), "no_snapshot");
+        diagnostic["snapshot_trace"]["reads"] = json!(2);
+        diagnostic["snapshot_trace"]["dirty"] = json!(true);
+        assert_eq!(classify(&diagnostic, "dry", "mastering", 256), "state_drift");
+        diagnostic["snapshot_trace"]["changed_ids"] = json!([11]);
+        assert_eq!(classify(&diagnostic, "dry", "mastering", 256), "parameter_change");
         stats["scenario"] = json!("ozone");
         assert_eq!(classify(&stats, "ozone", "mastering", 256), "unverified_plugin");
         stats["main_devices"] = json!([{"name":"Ozone 11 Maximizer","plugin_name":"Ozone 11 Maximizer",
