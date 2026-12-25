@@ -385,3 +385,19 @@ A switch requires a compatible output and inactive input. Read status and
 verify actual device, sample rate and engine block after any change.
 `applied_unsaved` means the output changed but writing the profile failed.
 Reconcile the running route and profile list before any retry.
+
+## Night Signal offline walkthrough
+
+Call `studio.demoOpen` with empty parameters on the active stopped project.
+Read `project.list` and `project.info` again after loading switches tabs.
+Poll `studio.demoState` for ready on the new Night Signal project. Verify
+the ID, editor and path before proceeding. Keep Mastering selected.
+
+Use `studio.demoControl` with an `action`. Send `measure`, poll `status`
+until measured, send `prepare`, then poll until ready. A fixed native EQ
+proposal uses the same local render and review path as the mastering tools.
+Pass the exact returned `review` with `play`, `a`, `b`, `stop`, `blind`,
+`reveal`, `discard`, `apply` and `undo`. Reveal before applying. Only apply
+a reviewed change with permission. Read status again before undo. If an edit
+intervenes, recheck the project and never undo an unrelated edit.
+No agent access is needed to run the guide from the editor.

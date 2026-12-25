@@ -28,6 +28,21 @@ pub(super) fn commands() -> Vec<Value> {
             json!({}),
             json!([]),
         ),
+        (
+            "studio.demoOpen",
+            "Build the offline Night Signal exercise locally in a new tab. Read project.list and project.info again when ready.",
+            "change",
+            json!({}),
+            json!([]),
+        ),
+        ("studio.demoState", "Read offline demo loading status.", "read", json!({}), json!([])),
+        (
+            "studio.demoControl",
+            "Drive the offline listening guide. Use the current review for comparison, apply, discard and undo.",
+            "change",
+            json!({"action":{"type":"string","enum":["status","measure","prepare","play","stop","a","b","blind","reveal","apply","undo","discard"]},"review":{"type":"string","pattern":"^[0-9a-f]{32}$"}}),
+            json!(["action"]),
+        ),
         ("studio.latencyStatus", "Read the current audio latency review and outcome.", "read", json!({}), json!([])),
         (
             "studio.latencyProfiles",
@@ -147,6 +162,14 @@ fn valid(id: &str, p: &Value) -> bool {
     };
     let single = fields.len() == 1;
     match id {
+        "studio.demoOpen" | "studio.demoState" => fields.is_empty(),
+        "studio.demoControl" => match p["action"].as_str() {
+            Some("status" | "measure" | "prepare") => single,
+            Some("play" | "stop" | "a" | "b" | "blind" | "reveal" | "apply" | "undo" | "discard") => {
+                fields.len() == 2 && token(&p["review"], 32)
+            }
+            _ => false,
+        },
         "studio.performance" | "studio.state" | "studio.refresh" | "studio.stop" => fields.is_empty(),
         "studio.latencyStatus" | "studio.latencyProfiles" | "studio.latencyMeasure" | "studio.latencyMeasurement" => {
             fields.is_empty()
@@ -251,6 +274,12 @@ mod tests {
     use super::*;
     #[test]
     fn reviewed_media_accepts_only_the_documented_fields() {
+        assert!(valid("studio.demoOpen", &json!({})));
+        assert!(!valid("studio.demoOpen", &json!({"path":"other"})));
+        assert!(valid("studio.demoControl", &json!({"action":"status"})));
+        assert!(valid("studio.demoControl", &json!({"action":"apply","review":"b".repeat(32)})));
+        assert!(!valid("studio.demoControl", &json!({"action":"undo"})));
+        assert!(!valid("studio.demoControl", &json!({"action":"generate"})));
         assert!(valid("studio.latencyProfiles", &json!({})));
         assert!(valid("studio.latencyMeasure", &json!({})));
         assert!(!valid("studio.latencyMeasure", &json!({"reset":true})));

@@ -166,7 +166,7 @@ impl Master {
     fn playing(&self) -> bool {
         self.player.as_ref().is_some_and(Player::playing)
     }
-    fn cursor(&self) -> f64 {
+    pub(super) fn cursor(&self) -> f64 {
         self.player.as_ref().map_or(self.position, Player::position)
     }
 

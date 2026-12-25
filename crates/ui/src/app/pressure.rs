@@ -13,6 +13,7 @@ use suhina_session::Session;
 
 mod clip_source;
 mod cue;
+mod demo;
 pub(super) mod explorer;
 mod master;
 mod playback;
@@ -42,6 +43,7 @@ struct Row {
 }
 #[derive(Default)]
 pub(super) struct Engineer {
+    demo: demo::Demo,
     pub(super) browser_jump: Option<&'static str>,
     suno: Suno,
     pub(super) workspace: workspaces::Workspace,
@@ -444,6 +446,7 @@ impl Engineer {
             assistant: if same_tab { std::mem::take(&mut self.assistant) } else { Default::default() },
             identity: key,
             benchmark: self.benchmark.take(),
+            demo: std::mem::take(&mut self.demo),
             explorer: std::mem::take(&mut self.explorer),
             studio: std::mem::take(&mut self.studio),
             cue_owner: self.cue_owner.take(),
