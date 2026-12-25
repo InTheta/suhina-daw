@@ -115,6 +115,12 @@ fn exercise(dir: &Path) -> PathBuf {
     let path = session.source().unwrap().to_owned();
     assert!(path.starts_with(dir) && path.ends_with("Night Signal.suhina"));
     let saved = fs::read(&path).unwrap();
+    let doc: Value = serde_json::from_slice(&saved).unwrap();
+    for part in doc["project"]["contents"].as_array().unwrap() {
+        let audio = &part["lanes"][0]["audio"];
+        assert!(audio["absolute_file"].is_null());
+        assert_eq!(Path::new(audio["file"].as_str().unwrap()).components().count(), 1);
+    }
     check_stems(session);
     let mut before = session.project().clone();
     let undo = session.undo_steps().0;

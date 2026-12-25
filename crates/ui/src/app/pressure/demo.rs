@@ -114,7 +114,20 @@ fn build(dir: &Path) -> Built {
         let color = format!("#{r:02x}{g:02x}{b:02x}");
         s.execute("track.setColor", &json!({"track":name,"color":color})).map_err(|e| e.to_string())?;
     }
-    let path = s.save(&dir.join("Night Signal.suhina"), false).map_err(|e| e.to_string())?;
+    // Ordinary saves keep absolute fallback paths for relinking. A shareable
+    // example only needs the six neighboring WAVs, never a local account name.
+    let path = dir.join("Night Signal.suhina");
+    let mut project = s.project().clone();
+    for lane in project.contents.iter_mut().flat_map(|c| &mut c.lanes) {
+        let suhina_engine::model::LaneData::Audio(region) = &mut lane.data else { continue };
+        let file = Path::new(&region.file);
+        if !paths.iter().any(|p| p == file) {
+            return Err("Unexpected demo media".into());
+        }
+        region.file = file.file_name().and_then(|v| v.to_str()).ok_or("Missing demo media")?.to_owned();
+        region.absolute_file = None;
+    }
+    suhina_project_file::write_file(&path, &project).map_err(|e| e.to_string())?;
     drop(s);
     let (session, warnings) =
         Projects::new().open_path(&path, OpenOptions { audio: true }).map_err(|e| e.to_string())?;
