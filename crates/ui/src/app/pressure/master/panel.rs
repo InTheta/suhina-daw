@@ -34,7 +34,7 @@ impl Master {
             let pair = data.pair.is_some();
             let mut change = json!({});
             let gains = if pair { self.gains(data) } else { [0.; 2] };
-            let state = self.state();
+            let seconds = self.cursor();
             for (index, v) in data.sources.iter().enumerate() {
                 let side = if index == 0 { "A" } else { "B" };
                 ui.separator();
@@ -56,7 +56,7 @@ impl Master {
                     ));
                     ui.small(format!(
                         "Short {} LUFS   ·   Range {} LU",
-                        reading(&state["sources"][index], "short_term_lufs"),
+                        data.short_term(index, seconds).map_or_else(|| "—".into(), |v| format!("{v:.2}")),
                         reading(v, "lra_lu")
                     ));
                     if pair {
@@ -77,7 +77,7 @@ impl Master {
             }
             if pair {
                 let playing = self.playing();
-                let mut pos = self.cursor();
+                let mut pos = seconds;
                 if ui.add(egui::Slider::new(&mut pos, 0.0..=data.seconds).suffix(" s").fixed_decimals(2)).changed() {
                     change["seconds"] = json!(pos);
                 }

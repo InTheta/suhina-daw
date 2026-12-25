@@ -6,6 +6,47 @@ use super::*;
 use crate::App;
 
 impl App {
+    fn workspace_label(&self) -> &'static str {
+        match self.engineer.workspace.view {
+            View::Generation => "generation",
+            View::Agents => "agents",
+            View::Mastering => "mastering",
+            View::Arrangement => "arrangement",
+        }
+    }
+
+    pub(in crate::app) fn record_studio_work(&mut self, elapsed: Duration) {
+        let Some(target) = self.studio_target() else { return };
+        let running = self.session().and_then(Session::player).is_some_and(|p| p.monitor().running());
+        let owner = (target, self.workspace_label(), running);
+        if self.engineer.health.owner != Some(owner) {
+            self.engineer.health.owner = Some(owner);
+            self.engineer.health.frames.clear();
+        }
+        self.engineer.record_frame(elapsed);
+    }
+
+    fn performance(&self, target: Target) -> Result<Value, String> {
+        let session = self.session().ok_or("No session")?;
+        let player = session.player();
+        let running = player.is_some_and(|p| p.monitor().running());
+        let view = self.workspace_label();
+        let health = &self.engineer.health;
+        let mut samples = if health.owner == Some((target, view, running)) {
+            health.frames.iter().copied().collect::<Vec<_>>()
+        } else {
+            vec![]
+        };
+        let p95 = (!samples.is_empty()).then(|| playback::p95(&mut samples));
+        Ok(json!({"project":target.0,"workspace":view,"running":running,
+            "ui_frames":samples.len(),"ui_frame_p95_us":p95,"ui_frame_max_us":samples.iter().max(),
+            "ui_over_16ms":samples.iter().filter(|&&v|v>16000).count(),
+            "output":player.and_then(|p|p.output_info()).map(|o|o.to_json()),
+            "renderer_load_percent":player.map(|p|p.cpu_monitor().load_percent()),
+            "plugin_misses":player.map(|p|p.plugin_misses().0),"plugin_unsent":player.map(|p|p.plugin_time().0),
+            "latency":master::latency(session)}))
+    }
+
     /// Advertise editor-only controls in the native package.
     pub fn studio_enabled(&self) -> bool {
         self.engineer.studio_enabled && self.engineer.workspace.preview_peak.is_none()
@@ -19,6 +60,9 @@ impl App {
         let target = self.studio_target().ok_or("Open a project first")?;
         if project != Some(target.0) && !(project.is_none() && id == "studio.state") {
             return Err("Read the active project again".into());
+        }
+        if id == "studio.performance" {
+            return self.performance(target);
         }
         let ctx = self.frame_ctx.clone().ok_or("Editor is starting")?;
         let name = self.projects.active().and_then(|p| self.projects.name(p)).unwrap_or("Untitled");
@@ -141,12 +185,7 @@ impl App {
         if self.engineer.studio.cue.is_some() {
             self.poll_studio_cue(&ctx);
         }
-        result["workspace"] = json!(match self.engineer.workspace.view {
-            View::Generation => "generation",
-            View::Agents => "agents",
-            View::Mastering => "mastering",
-            View::Arrangement => "arrangement",
-        });
+        result["workspace"] = json!(self.workspace_label());
         if id == "studio.import" && params["start"].is_number() && result["destination"].is_object() {
             result["destination"]["beat"] = params["start"].clone();
         }
@@ -174,6 +213,22 @@ mod tests {
         let target = app.studio_target().unwrap().0;
         (app, target)
     }
+    #[test]
+    fn performance_samples_follow_the_current_workspace_without_touching_audio() {
+        let (mut app, id) = app();
+        app.record_studio_work(Duration::from_micros(17000));
+        let r = app.studio_command(Some(id), "studio.performance", &json!({})).unwrap();
+        assert_eq!(r["ui_frames"], 1);
+        assert_eq!(r["ui_frame_p95_us"], 17000);
+        assert_eq!(r["ui_over_16ms"], 1);
+        assert!(r["output"].is_null());
+        app.engineer.workspace.view = View::Mastering;
+        let r = app.studio_command(Some(id), "studio.performance", &json!({})).unwrap();
+        assert!(r["ui_frame_p95_us"].is_null());
+        assert_eq!(r["ui_frames"], 0);
+        assert!(!app.session().unwrap().can_undo());
+    }
+
     #[test]
     fn generation_shares_the_arrangement_and_detail_area() {
         let (mut app, id) = app();

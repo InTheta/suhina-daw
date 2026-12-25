@@ -3,11 +3,12 @@
 //! Full Studio workspaces. All project edits use the session command surface.
 use super::*;
 use crate::kit::{
-    controls::{button, button_if, check_box, choice_word},
+    controls::{button_if, check_box, choice_word},
     widgets::text_input,
 };
 use suhina_engine::model::TrackId;
 
+mod live_rows;
 mod preview;
 mod remote;
 mod tasks;
@@ -211,30 +212,7 @@ impl Workspace {
     fn parameters(&mut self, ui: &mut Ui, s: &mut Session, studio: &mut studio::Studio) {
         let index = self.selected;
         ui.heading("Parameters");
-        let Some(d) = s.project().main_channel().and_then(|m| m.devices.get(index)) else {
-            ui.small("Select a Main device.");
-            return;
-        };
-        ui.strong(&d.name);
-        let Ok(device) = s.execute("device.read", &json!({"track":"main","device":index})) else { return };
-        egui::ScrollArea::vertical().id_salt(("parameters",index)).show(ui,|ui|{
-            let mut count=0;
-            for p in device["params"].as_array().into_iter().flatten(){
-                let (Some(id),Some(value))=(p["id"].as_str(),p["normalized"].as_f64()) else {continue};
-                count+=1;
-                ui.push_id(id,|ui|{
-                    ui.label(format!("{}   {:.3} {}",p["name"].as_str().unwrap_or(id),p["value"].as_f64().unwrap_or_default(),p["unit"].as_str().unwrap_or("")));
-                    ui.horizontal(|ui|{
-                        let step=match p["kind"].as_str(){Some("toggle")=>1.,Some("integer"|"choice")=>1./(p["max"].as_f64().unwrap_or(1.)-p["min"].as_f64().unwrap_or_default()).max(1.),_=>0.01};
-                        for (label,delta) in [("−", -step),("+",step)]{
-                            if button(ui,label).clicked(){studio.insert=Some(("device.setParam",json!({"track":"main","device":index,"param":id,"normalized":(value+delta).clamp(0.,1.)})));}
-                        }
-                        meter(ui,value as f32);
-                    });
-                });
-            }
-            if count==0{ui.label("Use the device editor in Arrangement for hosted controls.");}
-        });
+        live_rows::show_parameters(ui, s, index, studio);
     }
 }
 fn meter(ui: &mut Ui, fraction: f32) {
@@ -559,21 +537,19 @@ impl Engineer {
             }
             (View::Agents, 1) => {
                 ui.heading("Project tracks");
-                if let Ok(tracks) = s.execute("project.tracks", &json!({})) {
-                    egui::ScrollArea::vertical().id_salt("studio-tracks").show(ui, |ui| {
-                        for track in tracks.as_array().into_iter().flatten() {
-                            ui.strong(format!("{}   {}", track["id"], track["name"].as_str().unwrap_or("Track")));
-                            ui.small(format!(
-                                "{:.1} dB   /   {} clips   {} {}",
-                                track["volume_db"].as_f64().unwrap_or(-150.),
-                                track["arrangement_clips"],
-                                if track["mute"] == true { "Muted" } else { "" },
-                                if track["solo"] == true { "Solo" } else { "" }
-                            ));
-                            ui.separator();
-                        }
-                    });
-                }
+                egui::ScrollArea::vertical().id_salt("studio-tracks").show(ui, |ui| {
+                    for track in live_rows::tracks(s.project()) {
+                        ui.strong(format!("{}   {}", track.id.0, track.name));
+                        ui.small(format!(
+                            "{:.1} dB   /   {} clips   {} {}",
+                            track.db,
+                            track.clips,
+                            if track.mute { "Muted" } else { "" },
+                            if track.solo { "Solo" } else { "" }
+                        ));
+                        ui.separator();
+                    }
+                });
             }
             (View::Agents, 2) => {
                 ui.heading("Mix review");

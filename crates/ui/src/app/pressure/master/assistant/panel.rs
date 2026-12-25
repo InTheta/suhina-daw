@@ -69,7 +69,15 @@ impl Assistant {
                     ));
                 }
                 ui.collapsing("Existing hosted processor", |ui| {
-                    let chain = s.master_context();
+                    // master_context also describes every native parameter. Only a
+                    // hosted Main processor can supply controls to this picker.
+                    let chain = if s.project().main_channel().is_some_and(|main| {
+                        main.devices.iter().any(|d| !matches!(d.kind, suhina_engine::model::DeviceKind::Builtin(_)))
+                    }) {
+                        s.master_context()
+                    } else {
+                        Value::Null
+                    };
                     let mut found = false;
                     for d in chain["devices"].as_array().into_iter().flatten() {
                         if d["kind"] == "builtin" || d["available"] != true {

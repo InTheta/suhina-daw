@@ -192,9 +192,14 @@ pub(super) fn run() -> R<()> {
     let target = args.next().ok_or("Missing output JSONL path")?;
     let (mut fixture, mut cli, mut scenario, mut view, mut buffer) = (None, None, None, None, None);
     let mut smoke = false;
+    let mut short = false;
     let mut matrix = false;
     let mut profile = env::var_os("APPDATA").map(|p| PathBuf::from(p).join("Suhina"));
     while let Some(flag) = args.next() {
+        if flag == "--short" {
+            short = true;
+            continue;
+        }
         if flag == "--matrix" {
             matrix = true;
             continue;
@@ -214,7 +219,14 @@ pub(super) fn run() -> R<()> {
             _ => return Err("Unknown benchmark option or invalid selection".into()),
         }
     }
-    let (warmup, seconds, passes) = if smoke {
+    if short && smoke {
+        return Err("Choose either --short or --smoke".into());
+    }
+    let (warmup, seconds, passes) = if short {
+        // Finish before the rack's first periodic opaque state refresh. Keep the
+        // same dirty, transport, device, and hosted processing checks as a full run.
+        (5, 15, 3)
+    } else if smoke {
         if !matrix {
             scenario.get_or_insert_with(|| "dry".into());
             view.get_or_insert_with(|| "arrangement".into());

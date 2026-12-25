@@ -80,6 +80,11 @@ fn main_peak(ui: &mut Ui, session: &Session, preview: Option<f32>, actions: &mut
 
 pub(super) fn strip(ui: &mut Ui, s: &mut Session, workspace: &mut Workspace) -> bool {
     let mut actions = Vec::new();
+    // Full workspaces return before the editor's playhead repaint loop.
+    // Refresh only during playback, without depending on pointer activity.
+    if s.player().is_some_and(|player| player.monitor().running()) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    }
     let recording = s.records_arrangement();
     let stacked = ui.available_width() < if recording { 490. } else { 390. };
     let offline = s.player().is_none().then_some("Connect an audio output to use the transport");
@@ -148,6 +153,9 @@ pub(super) fn strip(ui: &mut Ui, s: &mut Session, workspace: &mut Workspace) -> 
             }
             Err(error) => workspace.notice = error.to_string(),
         }
+    }
+    if changed {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
     if !workspace.notice.is_empty() {
         ui.label(&workspace.notice);

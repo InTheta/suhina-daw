@@ -103,6 +103,8 @@ Set `$plugins` to the folder containing the scanned `plugin-catalog.json` if it 
 Omit `--fixture` for twelve deterministic stereo triangle-wave tracks at 48 kHz, using built-in defaults and marking the hosted case unsupported. CI can exercise fixture generation and result classification without a sound device using `cargo test --locked --manifest-path pressure-runtime/Cargo.toml benchmark::tests`. Desktop measurements require an actual output.
 
 - `--smoke` measures one dry Arrangement pass at 256 frames with a 1-second warm-up and 2 seconds of data. Add `--matrix` for one short pass per combination.
+- Use `--short` for three 15-second measurements after 5 seconds of warm-up each. This fits before the rack's first periodic backup read, which can mark a session dirty when a hosted processor updates opaque state during playback. All change checks remain active. Compare identical windows and report failed long runs separately. Short runs cannot assess sustained performance across backup intervals.
+- For a separate diagnostic on disposable copies, set `PRESSURE_BENCH_DEFER_SNAPSHOT=1` for the benchmark process. Confirm `stats.periodic_snapshot_deferred` is true in each result. This postpones periodic rack reads during measurement only, preserves crash and project checks, and resets automatically. Keep these figures separate from normal playback.
 - The full run requests 48 kHz and 128, 256 and 512 frames, each in Arrangement and Mastering, for four scenarios. Each of the 72 passes gets a 10-second warm-up and 60 seconds of data. Allow at least 84 minutes plus startup and optional exports.
 - Filter either mode with `--scenario dry|prechain|limiter|ozone`, `--view arrangement|mastering` and `--buffer 128|256|480|512`.
 - `--cli` adds a separate offline export per prepared scenario. Use it for local comparisons. The runner checks stereo sample rate, frame count and a finite nonzero sample peak before playback. A failed check disqualifies the scenario. Export wall time includes process startup, project loading, rendering and WAV output. Validation time is excluded. A rendered WAV alone cannot verify plug-in participation or real-time performance.
@@ -120,11 +122,27 @@ Each line is flushed as a pass finishes. Check every status even when the runner
 | `stats.callback_deadline_misses`, `underruns`, `render_misses` | Callbacks exceeding their own frame budgets, unfilled output buffers and late engine renders. Do not sum these overlapping signals. |
 | `stats.ui_frame_p95_us`, `ui_frame_max_us` | CPU time in the UI update, excluding idle time, GPU and display synchronization. |
 | `stats.plugin_delay_frames`, `main_devices`, `plugin_misses`, `plugin_unsent` | Reported running Main plug-in delay, device evidence, late responses and unsent blocks. Device output latency is separately recorded as `stats.output_latency_ms`. |
+| `stats.ui_work_us`, `ui_over_16ms` | Total CPU-side editor frame wall time in microseconds and count over 16 ms. These exclude GPU presentation and time waiting for input. |
+| `stats.renderer_load_p95_percent` | 95th percentile of UI-sampled smoothed renderer load. This is time in the audio renderer including waits. It is neither callback service time nor whole-machine CPU. |
 
 If a shared driver negotiates another period, use the observed size explicitly,
 for example `--buffer 480` at 48 kHz (10 ms). The default sweep still covers
 128, 256 and 512. A report with `exit_error` is failed even if capture completed.
 Do not include it in a performance comparison.
+
+## Live timing over attached MCP
+
+Run `studio.performance` with the active project ID and empty parameters.
+The read requires normal editor approval and leaves the transport and counters
+alone. It returns the active workspace, playback state, signal-path compensation,
+current smoothed renderer load, plug-in misses and unsent blocks, and the
+output diagnostics also available via `audio.info`. Missing outputs and readings
+are null. Take two readings on the same output to compare counter deltas.
+Discard the interval if the stream changed or any counter went backwards.
+
+UI p95, maximum and the count above 16 ms cover at most 240 recent editor
+frames. Changing projects, workspaces or playback state starts a new window.
+Use the isolated benchmark for fixed warm-up, sample windows and device checks.
 
 ## Studio command sequence
 

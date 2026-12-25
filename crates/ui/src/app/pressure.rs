@@ -60,7 +60,7 @@ pub(super) struct Engineer {
     versions: Vec<(String, Vec<f64>)>,
     identity: Option<(Option<u32>, u64)>,
     last: Option<Instant>,
-    frames: VecDeque<(f64, Value)>,
+    frames: VecDeque<(f64, MeterFrame)>,
     rows: Vec<Row>,
     note: String,
     peak: f64,
@@ -69,6 +69,7 @@ pub(super) struct Engineer {
 }
 #[derive(Default)]
 struct Health {
+    owner: Option<((u32, u64), &'static str, bool)>,
     baseline: Option<[u64; 4]>,
     latest: [u64; 4],
     description: String,
@@ -152,8 +153,24 @@ fn role(s: &str) -> &'static str {
     }
     "other"
 }
-fn level(v: &Value) -> f64 {
-    v.as_array().into_iter().flatten().filter_map(Value::as_f64).fold(-160., f64::max)
+// Keep the same decibel floor and precision as mixer.levels, but avoid
+// building launcher and per-channel JSON trees each time the meters move.
+struct MeterFrame {
+    main: suhina_engine::Level,
+    tracks: Vec<(suhina_engine::model::TrackId, suhina_engine::Level)>,
+}
+
+fn level(pair: [f32; 2]) -> f64 {
+    let db = 20. * f64::from(pair[0].max(pair[1])).log10();
+    if db.is_finite() && db >= -120. { (db * 10.).round() / 10. } else { -160. }
+}
+
+#[test]
+fn captured_meter_levels_follow_the_command_precision() {
+    assert_eq!(level([0., 0.]), -160.);
+    assert_eq!(level([1e-8, 1e-7]), -160.);
+    assert_eq!(level([0.25, 0.5]), -6.);
+    assert_eq!(level([1., 0.1]), 0.);
 }
 fn protected(s: &mut Session, id: u64) -> bool {
     let Ok(a) = s.execute("automation.list", &json!({"track":id})) else { return true };
@@ -488,8 +505,9 @@ impl Engineer {
             return;
         }
         self.last = Some(Instant::now());
-        let Ok(t) = s.execute("launcher.state", &json!({})) else { return };
-        let running = t["running"] == true;
+        let Some(player) = s.player() else { return };
+        let monitor = player.monitor();
+        let running = monitor.running();
         if self.frames.is_empty() {
             self.health.baseline = None;
         }
@@ -497,7 +515,7 @@ impl Engineer {
         if !running {
             return;
         }
-        let Some(b) = t["beat"].as_f64() else { return };
+        let b = monitor.beat();
         if let Some((prev, _)) = self.frames.back() {
             if *prev == b {
                 return;
@@ -507,18 +525,17 @@ impl Engineer {
                 self.health.baseline = Some(self.health.latest);
             }
         }
-        if let Ok(m) = s.execute("mixer.levels", &json!({})) {
-            if self.frames.len() >= 224 {
-                self.frames.pop_front();
-            }
-            self.frames.push_back((b, m));
+        let meters = player.meter_monitor();
+        if self.frames.len() >= 224 {
+            self.frames.pop_front();
         }
+        self.frames.push_back((b, MeterFrame { main: meters.main(), tracks: meters.tracks() }));
     }
     fn analyze(&mut self, s: &mut Session) {
         let Ok(ts) = s.execute("project.tracks", &json!({})) else { return };
         let Some(tracks) = ts.as_array() else { return };
         let solo = tracks.iter().any(|t| t["solo"] == true);
-        self.peak = self.frames.iter().map(|(_, m)| level(&m["main"]["peak_db"])).fold(-160., f64::max);
+        self.peak = self.frames.iter().map(|(_, m)| level(m.main.peak)).fold(-160., f64::max);
         for t in tracks {
             let (Some(id), Some(db), Some(name)) = (t["id"].as_u64(), t["volume_db"].as_f64(), t["name"].as_str())
             else {
@@ -530,9 +547,9 @@ impl Engineer {
             let mut values = Vec::new();
             let mut peak: f64 = -160.;
             for (_, m) in &self.frames {
-                if let Some(v) = m["tracks"].as_array().and_then(|a| a.iter().find(|v| v["track"] == id)) {
-                    peak = peak.max(level(&v["peak_db"]));
-                    let x = level(&v["rms_db"]);
+                if let Some((_, v)) = m.tracks.iter().find(|(track, _)| u64::from(track.0) == id) {
+                    peak = peak.max(level(v.peak));
+                    let x = level(v.rms);
                     if x > -70. {
                         values.push(x);
                     }
