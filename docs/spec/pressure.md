@@ -348,3 +348,17 @@ the opaque state dirty indicator. Equal endpoint readings do not prove
 identical internal state. Project edits, user interaction, changed devices
 and failed reads invalidate a trace. Only the disposable runner may save the
 result to a new temporary location. Never overwrite the input.
+
+### Profiles and latency readings
+
+Mastering can open Audio profiles and start a ten-second latency reading.
+The reading samples the current output without changing the transport,
+opening an input or resetting counters. Keep the same route, project and
+transport mode. Report the driver timestamp estimate separately from the
+input estimate, engine block and callback period. No physical loopback
+measurement is implied. An unavailable input estimate stays unknown.
+
+A review can request a named profile or a particular device on the existing
+host. Use local approval for every apply, including saved profiles. A device
+switch must not implicitly start capture. A saved profile must never be a
+fallback authorization for a different route.

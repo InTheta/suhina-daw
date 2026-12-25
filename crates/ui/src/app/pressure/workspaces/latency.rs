@@ -6,7 +6,18 @@ use super::*;
 use crate::{App, app::Status};
 use suhina_session::{OutputChoice, OutputInfo, audio::HostInfo};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+mod native;
+mod profiles;
+#[cfg(test)]
+mod qa;
+mod routes;
+
+pub(super) use native::open_profiles;
+use profiles::Saved;
+const RATES: [u32; 4] = [44100, 48000, 88200, 96000];
+const BLOCKS: [u32; 6] = [64, 128, 256, 480, 512, 1024];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Profile {
     rate: u32,
     frames: u32,
@@ -14,35 +25,20 @@ struct Profile {
 
 impl Profile {
     fn parse(params: &Value) -> Result<Self, String> {
-        let (Some(rate @ (44100 | 48000 | 88200 | 96000)), Some(frames @ (64 | 128 | 256 | 480 | 512 | 1024))) =
-            (params["sampleRate"].as_u64(), params["bufferFrames"].as_u64())
-        else {
-            return Err("Choose a supported sampleRate and bufferFrames".into());
+        let field = |k: &str, allowed: &[u32]| {
+            params[k]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|v| allowed.contains(v))
+                .ok_or_else(|| format!("Choose a supported {k}"))
         };
-        if params.as_object().is_none_or(|o| o.len() != 2) {
-            return Err("Only sampleRate and bufferFrames can be proposed".into());
-        }
-        Ok(Self { rate: rate as u32, frames: frames as u32 })
+        Ok(Self { rate: field("sampleRate", &RATES)?, frames: field("bufferFrames", &BLOCKS)? })
     }
+}
 
-    fn supported(self, hosts: &[HostInfo], output: &OutputInfo, choice: &OutputChoice) -> bool {
-        let Some(host) = hosts.iter().find(|h| {
-            h.name == output.host && h.error.is_none() && choice.host.as_ref().map_or(h.default, |name| *name == h.name)
-        }) else {
-            return false;
-        };
-        let Some(device) = host
-            .devices
-            .iter()
-            .find(|d| d.name == output.device && choice.device.as_ref().map_or(d.default, |name| *name == d.name))
-        else {
-            return false;
-        };
-        // Shared WASAPI accepts an arbitrary engine block. Its fixed callback period
-        // can be 480 even though the Settings menu lists only powers of two.
-        (device.sample_rates.contains(&self.rate) || device.default_sample_rate == Some(self.rate))
-            && (device.buffer_sizes.contains(&self.frames)
-                || (host.name == "WASAPI" && !choice.exclusive && self.frames == 480))
+impl Proposal {
+    pub(super) fn review_pending(&self) -> bool {
+        self.state == "pending"
     }
 }
 
@@ -56,6 +52,10 @@ pub(super) struct Proposal {
     previous: OutputChoice,
     output: OutputInfo,
     profile: Profile,
+    device: suhina_session::audio::DeviceInfo,
+    save_as: Option<String>,
+    recall: Option<Saved>,
+    local: bool,
     review: String,
     state: &'static str,
     started: Instant,
@@ -77,7 +77,7 @@ impl App {
     fn review_output(&self) -> Result<OutputInfo, String> {
         let s = self.session().ok_or("Project closed")?;
         if !self.studio_enabled()
-            || !self.settings.agents
+            || self.engineer.workspace.calibration.active()
             || self.dialog_holds_actions()
             || self.settings_open
             || self.pending_drop.is_some()
@@ -105,16 +105,9 @@ impl App {
             .ok_or_else(|| "Open a working audio output first".into())
     }
 
-    fn check_device(&self, profile: Profile, output: &OutputInfo) -> Result<(), String> {
-        let system = self.projects.audio_system().ok_or("No audio system")?;
-        if !profile.supported(&system.hosts(), output, self.projects.output_choice()) {
-            return Err("The current device does not offer this profile".into());
-        }
-        Ok(())
-    }
-
     fn fresh_latency(&self, p: &Proposal) -> bool {
         p.started.elapsed() < Duration::from_secs(120)
+            && (p.local || self.settings.agents)
             && self.studio_target() == Some(p.target)
             && self.projects.outputs_opened() == p.opened
             && self.projects.output_choice() == &p.previous
@@ -141,36 +134,71 @@ impl App {
         }
     }
 
+    fn begin_latency(&mut self, target: Target, params: &Value, local: bool) -> Result<(), String> {
+        if self.engineer.workspace.latency.as_ref().is_some_and(|p| p.state == "pending") {
+            return Err("A latency review is already open".into());
+        }
+        let ctx = self.frame_ctx.clone().ok_or("Editor is starting")?;
+        let output = self.review_output()?;
+
+        let fields = params.as_object().ok_or("Expected a profile request")?;
+        let (profile, name, save_as, recall) = if let Some(n) = fields.get("profile") {
+            if fields.len() != 1 {
+                return Err("A named profile cannot have overrides".into());
+            }
+            let n = profiles::name(n)?;
+            let row = self
+                .profiles()?
+                .into_iter()
+                .find(|p| p.name == n && p.host == output.host)
+                .ok_or("No such profile for this host")?;
+            (row.format, row.device.clone(), None, Some(row))
+        } else {
+            if fields.keys().any(|k| !matches!(k.as_str(), "sampleRate" | "bufferFrames" | "device" | "saveAs")) {
+                return Err("Unsupported audio profile field".into());
+            }
+            let save_as = fields.get("saveAs").map(profiles::name).transpose()?;
+            if let Some(n) = save_as {
+                self.check_save(n)?;
+            }
+            let name = match fields.get("device") {
+                None => output.device.clone(),
+                Some(v) => v.as_str().ok_or("Choose a device by name")?.to_owned(),
+            };
+            (Profile::parse(params)?, name, save_as.map(String::from), None)
+        };
+        let device = self.check_device(profile, &output, &name)?;
+
+        let s = self.session().ok_or("Project closed")?;
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).map_err(|_| "Could not create review ID")?;
+        self.engineer.workspace.latency = Some(Proposal {
+            target,
+            source: s.source().map(ToOwned::to_owned),
+            history: s.undo_steps(),
+            changes: s.change_count(),
+            edits: s.rack().periodic_snapshot_stats().confirmed_changes,
+            opened: self.projects.outputs_opened(),
+            previous: self.projects.output_choice().clone(),
+            output,
+            profile,
+            device,
+            save_as,
+            recall,
+            local,
+            review: format!("{:032x}", u128::from_le_bytes(bytes)),
+            state: "pending",
+            started: Instant::now(),
+        });
+        ctx.request_repaint();
+        Ok(())
+    }
+
     pub(super) fn latency_command(&mut self, target: Target, id: &str, params: &Value) -> Result<Value, String> {
         self.expire_latency();
         match id {
-            "studio.latencyPropose" => {
-                let profile = Profile::parse(params)?;
-                if self.engineer.workspace.latency.as_ref().is_some_and(|p| p.state == "pending") {
-                    return Err("A latency review is already open".into());
-                }
-                let ctx = self.frame_ctx.as_ref().ok_or("Editor is starting")?;
-                let output = self.review_output()?;
-                self.check_device(profile, &output)?;
-                let s = self.session().ok_or("Project closed")?;
-                let mut bytes = [0; 16];
-                getrandom::fill(&mut bytes).map_err(|_| "Could not create review ID")?;
-                self.engineer.workspace.latency = Some(Proposal {
-                    target,
-                    source: s.source().map(ToOwned::to_owned),
-                    history: s.undo_steps(),
-                    changes: s.change_count(),
-                    edits: s.rack().periodic_snapshot_stats().confirmed_changes,
-                    opened: self.projects.outputs_opened(),
-                    previous: self.projects.output_choice().clone(),
-                    output,
-                    profile,
-                    review: format!("{:032x}", u128::from_le_bytes(bytes)),
-                    state: "pending",
-                    started: Instant::now(),
-                });
-                ctx.request_repaint();
-            }
+            "studio.latencyProfiles" if params == &json!({}) => return self.latency_profiles(target),
+            "studio.latencyPropose" => self.begin_latency(target, params, false)?,
             "studio.latencyCancel" => {
                 let p = self
                     .engineer
@@ -179,6 +207,7 @@ impl App {
                     .as_mut()
                     .filter(|p| {
                         p.target == target
+                            && !p.local
                             && p.state == "pending"
                             && params.as_object().is_some_and(|o| o.len() == 1)
                             && params["review"].as_str() == Some(p.review.as_str())
@@ -197,36 +226,62 @@ impl App {
         };
         Ok(json!({"project":target.0,"state":p.state,"review":p.review,
             "sampleRate":p.profile.rate,"bufferFrames":p.profile.frames,
-            "previous": {"sampleRate":p.output.sample_rate,"engineBlock":p.output.engine_block,
+            "device":p.device.name,"host":p.output.host,"saveAs":p.save_as,"profile":p.recall.as_ref().map(|s|&s.name),
+            "previous": {"device":p.output.device,"sampleRate":p.output.sample_rate,"engineBlock":p.output.engine_block,
                          "callbackFrames":p.output.buffer_frames}}))
     }
 
     fn apply_latency(&mut self, p: &Proposal) -> &'static str {
         if p.state != "pending"
             || !self.fresh_latency(p)
-            || self.check_device(p.profile, &p.output).is_err()
+            || self.check_device(p.profile, &p.output, &p.device.name).as_ref().ok() != Some(&p.device)
+            || p.save_as.as_ref().is_some_and(|n| self.check_save(n).is_err())
+            || p.recall.as_ref().is_some_and(|row| !self.profiles().is_ok_and(|rows| rows.contains(row)))
             || !self.fresh_latency(p)
         {
             return "stale";
         }
-        let params = json!({"sampleRate":p.profile.rate,"bufferFrames":p.profile.frames});
+        let mut params = json!({"sampleRate":p.profile.rate,"bufferFrames":p.profile.frames});
+        let mut route = p.output.clone();
+        if p.device.name != route.device {
+            params["device"] = json!(p.device.name);
+            params["input"] = json!("off");
+            route.device.clone_from(&p.device.name);
+        }
+        let inputs = self.projects.device_inputs().clone();
         let Ok(next) = p.previous.with_params(&params) else { return "stale" };
-        if self.reopen_checked(&params, &next, &p.output, p.profile) {
+        if self.reopen_checked(&params, &next, &route, p.profile) {
+            self.settings.remember_output(&next, Some(&route.host));
+            self.settings.keep_device_inputs(self.projects.device_inputs());
             self.settings.set_output_choice(&next);
             self.settings_changed = true;
+            if let Some(name) = &p.save_as
+                && let Err(error) = self.save_profile(&Saved {
+                    name: name.clone(),
+                    host: route.host,
+                    device: route.device,
+                    format: p.profile,
+                })
+            {
+                self.status = Status::Error(format!("Audio applied. Profile not saved. {error}"));
+                return "applied_unsaved";
+            }
             self.status = Status::Done("Applied audio latency settings".into());
             return "applied";
         }
         // setOutput retains a failed choice for retry. Restore even a previous
         // automatic setting (zero) and verify the live route after reopening.
-        let old = json!({"sampleRate":p.previous.sample_rate.unwrap_or(0),
+        let old = json!({"device":p.previous.device.as_deref().unwrap_or(""),"input":p.previous.input.as_text(),
+            "sampleRate":p.previous.sample_rate.unwrap_or(0),
             "bufferFrames":p.previous.buffer_frames.unwrap_or(0)});
-        if self.reopen_checked(
+        let restored = self.reopen_checked(
             &old,
             &p.previous,
             &p.output,
             Profile { rate: p.output.sample_rate, frames: p.output.engine_block },
-        ) {
+        );
+        self.projects.set_device_inputs(inputs);
+        if restored {
             self.status = Status::Error("Audio change failed. Restored the previous output.".into());
             "rolled_back"
         } else {
@@ -251,13 +306,24 @@ impl App {
 
     pub(super) fn latency_dialog(&mut self) {
         self.expire_latency();
+        self.profile_picker();
         let Some(p) = self.engineer.workspace.latency.as_ref().filter(|p| p.state == "pending") else { return };
         let Some(ctx) = self.frame_ctx.as_ref() else { return };
         ctx.request_repaint_after(Duration::from_secs(120).saturating_sub(p.started.elapsed()));
         let modal = crate::kit::floating::modal(ctx, egui::Id::unique(("latency-review", &p.review))).show(ctx, |ui| {
             ui.set_width(390.);
             ui.heading("Apply audio settings for all projects?");
-            ui.label(format!("An agent requested a change on {} / {}.", p.output.host, p.output.device));
+            if !p.local {
+                ui.label("An agent requested this change.");
+            }
+            ui.label(format!("Current output · {} / {}", p.output.host, p.output.device));
+            ui.label(format!("Requested output · {} / {}", p.output.host, p.device.name));
+            if let Some(n) = &p.save_as {
+                ui.label(format!("Save a new local profile “{n}” after applying."));
+            }
+            if let Some(row) = &p.recall {
+                ui.label(format!("Recall “{}”.", row.name));
+            }
             ui.label(format!(
                 "Current rate {} Hz, engine block {} frames, last device callback {} frames.",
                 p.output.sample_rate, p.output.engine_block, p.output.buffer_frames
@@ -267,7 +333,7 @@ impl App {
             ui.horizontal(|ui| {
                 if button_if(ui, "Decline", true).clicked() {
                     Some(false)
-                } else if button_if(ui, "Apply", true).clicked() {
+                } else if button_if(ui, if p.save_as.is_some() { "Apply and save" } else { "Apply" }, true).clicked() {
                     Some(true)
                 } else {
                     None
@@ -280,6 +346,9 @@ impl App {
         }
         let Some(mut p) = self.engineer.workspace.latency.take() else { return };
         p.state = if modal.inner == Some(true) { self.apply_latency(&p) } else { "declined" };
+        if p.state == "stale" {
+            self.status = Status::Error("Audio review expired or route changed. Review the settings again.".into());
+        }
         self.engineer.workspace.latency = Some(p);
     }
 }
@@ -365,6 +434,11 @@ mod tests {
             json!({"sampleRate":48000,"bufferFrames":480,"device":"Other"}),
             json!({"sampleRate":44100,"bufferFrames":480}),
             json!({"sampleRate":48000,"bufferFrames":1}),
+            json!({"sampleRate":48000,"bufferFrames":480,"device":" Speakers"}),
+            json!({"sampleRate":48000,"bufferFrames":480,"host":"WASAPI"}),
+            json!({"sampleRate":48000,"bufferFrames":480,"input":"default"}),
+            json!({"sampleRate":48000,"bufferFrames":480,"saveAs":"bad/name"}),
+            json!({"profile":"Mix","bufferFrames":128}),
         ] {
             assert!(app.studio_command(Some(id), "studio.latencyPropose", &bad).is_err());
         }
@@ -386,6 +460,20 @@ mod tests {
         assert_eq!(app.apply_latency(&proposal), "applied");
         assert_eq!(app.settings.output_choice().buffer_frames, Some(480));
         assert_eq!(app.apply_latency(&proposal), "stale");
+    }
+
+    #[test]
+    fn local_review_does_not_require_or_grant_agent_access() {
+        let (mut app, id) = setup().unwrap();
+        app.settings.agents = false;
+        let target = app.studio_target().unwrap();
+        let request = json!({"sampleRate":48000,"bufferFrames":480});
+        assert!(app.studio_command(Some(id), "studio.latencyPropose", &request).is_err());
+        app.begin_latency(target, &request, true).unwrap();
+        let p = app.engineer.workspace.latency.take().unwrap();
+        assert!(p.review_pending());
+        assert_eq!(app.apply_latency(&p), "applied");
+        assert!(!app.settings.agents);
     }
 
     #[test]

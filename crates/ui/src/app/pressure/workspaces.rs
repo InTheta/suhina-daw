@@ -8,6 +8,7 @@ use crate::kit::{
 };
 use suhina_engine::model::TrackId;
 
+mod calibration;
 mod latency;
 mod live_rows;
 mod preview;
@@ -27,6 +28,7 @@ enum View {
 
 #[derive(Default)]
 pub(in crate::app) struct Workspace {
+    calibration: calibration::Reading,
     latency: Option<latency::Proposal>,
     pub(super) preview_peak: Option<f32>,
     tab_ids: [Option<egui::Id>; 4],
@@ -559,6 +561,7 @@ impl Engineer {
             }
             (View::Mastering, 0) => {
                 self.assistant.poll(s, &mut self.master);
+                self.workspace.audio_panel(ui, s, id);
                 self.master.panel(ui, s, self.assistant.locked());
                 self.workspace.chain(ui, s, &mut self.studio);
             }

@@ -30,12 +30,30 @@ pub(super) fn commands() -> Vec<Value> {
         ),
         ("studio.latencyStatus", "Read the current audio latency review and outcome.", "read", json!({}), json!([])),
         (
+            "studio.latencyProfiles",
+            "List compatible output routes and locally saved profiles.",
+            "read",
+            json!({}),
+            json!([]),
+        ),
+        (
+            "studio.latencyMeasure",
+            "Start a passive 10-second latency check. Keep transport and output unchanged.",
+            "change",
+            json!({}),
+            json!([]),
+        ),
+        ("studio.latencyMeasurement", "Read the last latency check for this project.", "read", json!({}), json!([])),
+        (
             "studio.latencyPropose",
-            "Request local approval of a sample rate and engine buffer on the current device. Never applies automatically.",
+            "Request local review of an output or a saved profile. Never applies automatically.",
             "change",
             json!({"sampleRate":{"type":"integer","enum":[44100,48000,88200,96000]},
-            "bufferFrames":{"type":"integer","enum":[64,128,256,480,512,1024]}}),
-            json!(["sampleRate", "bufferFrames"]),
+            "bufferFrames":{"type":"integer","enum":[64,128,256,480,512,1024]},
+            "device":{"type":"string","minLength":1,"maxLength":256},
+            "profile":{"type":"string","minLength":1,"maxLength":48},
+            "saveAs":{"type":"string","minLength":1,"maxLength":48}}),
+            json!([]),
         ),
         (
             "studio.latencyCancel",
@@ -102,6 +120,9 @@ pub(super) fn commands() -> Vec<Value> {
     ] {
         let mut params =
             json!({"type":"object","additionalProperties":false,"properties":properties,"required":required});
+        if id == "studio.latencyPropose" {
+            params["oneOf"] = json!([{"required":["profile"],"maxProperties":1},{"required":["sampleRate","bufferFrames"],"not":{"required":["profile"]}}]);
+        }
         if id == "studio.select" {
             params["oneOf"] = json!([{"required":["files"]},{"required":["all"]}]);
         }
@@ -127,9 +148,28 @@ fn valid(id: &str, p: &Value) -> bool {
     let single = fields.len() == 1;
     match id {
         "studio.performance" | "studio.state" | "studio.refresh" | "studio.stop" => fields.is_empty(),
-        "studio.latencyStatus" => fields.is_empty(),
+        "studio.latencyStatus" | "studio.latencyProfiles" | "studio.latencyMeasure" | "studio.latencyMeasurement" => {
+            fields.is_empty()
+        }
         "studio.latencyPropose" => {
-            fields.len() == 2
+            let name = |v: &Value| {
+                v.as_str().is_some_and(|s| {
+                    !s.is_empty()
+                        && s.len() <= 48
+                        && s.trim() == s
+                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b" _-".contains(&b))
+                })
+            };
+            if let Some(v) = fields.get("profile") {
+                return single && name(v);
+            }
+            fields.keys().all(|k| matches!(k.as_str(), "sampleRate" | "bufferFrames" | "device" | "saveAs"))
+                && fields.get("saveAs").is_none_or(name)
+                && fields.get("device").is_none_or(|v| {
+                    v.as_str().is_some_and(|s| {
+                        !s.trim().is_empty() && s.chars().count() <= 256 && !s.contains(char::is_control)
+                    })
+                })
                 && matches!(p["sampleRate"].as_u64(), Some(44100 | 48000 | 88200 | 96000))
                 && matches!(p["bufferFrames"].as_u64(), Some(64 | 128 | 256 | 480 | 512 | 1024))
         }
@@ -211,6 +251,16 @@ mod tests {
     use super::*;
     #[test]
     fn reviewed_media_accepts_only_the_documented_fields() {
+        assert!(valid("studio.latencyProfiles", &json!({})));
+        assert!(valid("studio.latencyMeasure", &json!({})));
+        assert!(!valid("studio.latencyMeasure", &json!({"reset":true})));
+        assert!(valid("studio.latencyPropose", &json!({"profile":"Mix 48"})));
+        assert!(!valid("studio.latencyPropose", &json!({"profile":"Mix 48","device":"Test"})));
+        assert!(!valid("studio.latencyPropose", &json!({"profile":"../bad"})));
+        assert!(valid(
+            "studio.latencyPropose",
+            &json!({"device":"Test","sampleRate":48000,"bufferFrames":480,"saveAs":"Mix 48"})
+        ));
         assert!(valid("studio.latencyStatus", &json!({})));
         assert!(valid("studio.latencyPropose", &json!({"sampleRate":48000,"bufferFrames":480})));
         assert!(!valid("studio.latencyPropose", &json!({"sampleRate":48000,"bufferFrames":480,"apply":true})));

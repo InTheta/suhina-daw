@@ -364,3 +364,24 @@ transitions, dirty status and the IDs of changed writable parameters.
 The runner saves a dirty, successfully traced session under a new temporary
 directory before closing it. It never rewrites the source fixture.
 `studio.performance` exposes cumulative plugin_snapshots without a host query.
+
+## Measure and recall an output profile
+
+From Mastering choose **Check latency** or call `studio.latencyMeasure` once
+with an empty object. Poll `studio.latencyMeasurement` for about ten seconds.
+Keep playback, the active tab, monitoring and the route unchanged. The result
+contains timestamp estimates for output and available input, the actual
+callback and engine sizes, and missed deadlines in that interval. Null input
+means there is no usable reading. This does not measure physical round-trip
+latency and never opens a microphone.
+
+Use **Audio profiles** in Mastering or Ctrl+Alt+P. From MCP, read
+`studio.latencyProfiles` to find the available devices on this host and saved
+profiles. With a clean stopped project, pass `sampleRate`, `bufferFrames`
+and optionally an exact `device` and new `saveAs` name to
+`studio.latencyPropose`. Recall with just `{"profile":"Mix 48"}`.
+Only the local user can approve. A saved name gives no permanent authority.
+A switch requires a compatible output and inactive input. Read status and
+verify actual device, sample rate and engine block after any change.
+`applied_unsaved` means the output changed but writing the profile failed.
+Reconcile the running route and profile list before any retry.

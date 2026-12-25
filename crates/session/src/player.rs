@@ -244,6 +244,11 @@ impl Player {
         }
     }
 
+    /// Read the current input estimate without opening a capture device.
+    pub fn input_delay_frames(&self) -> Option<usize> {
+        self.output.as_ref()?.input_delay_frames()
+    }
+
     /// What the output runs with now, when it says, with the engine's render threads and the
     /// blocks they missed (ADR 0038).
     pub fn output_info(&self) -> Option<OutputInfo> {

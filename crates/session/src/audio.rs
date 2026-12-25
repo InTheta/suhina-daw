@@ -460,6 +460,10 @@ impl OutputInfo {
 
 /// A playing output's live numbers, read from the main thread.
 pub trait LiveOutput: Send + Sync {
+    /// Latest input timestamp estimate in frames, when the backend reports one.
+    fn input_delay_frames(&self) -> Option<usize> {
+        None
+    }
     fn info(&self) -> OutputInfo;
     /// Begin a fresh callback timing window. Underruns and render diagnostics remain cumulative.
     fn reset_callback_stats(&self) {}
