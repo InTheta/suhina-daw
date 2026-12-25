@@ -355,6 +355,23 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
     } else {
         Vec::new()
     };
+    if state.studio_source() == Some("suno") {
+        for (location, label) in [
+            ("songs", "My songs"),
+            ("liked", "Liked"),
+            ("workspaces", "Workspaces"),
+            ("playlists", "Playlists"),
+            ("albums", "Albums"),
+        ] {
+            chips.push((label.into(), Chip::Studio(location)));
+        }
+    }
+    if state.studio_source().is_some() {
+        chips.push(("Refresh".into(), Chip::Studio("refresh")));
+        if state.studio.more {
+            chips.push(("More".into(), Chip::Studio("next")));
+        }
+    }
     if samples && map {
         chips.extend([("List".to_string(), Chip::List), (SAMPLE_MAP.to_string(), Chip::Map)]);
     }
@@ -373,12 +390,14 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
         }
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, FILTER));
         let label = match chip {
+            Chip::Studio(_) => title.clone(),
             Chip::Recent(_) => format!("Recent {title}"),
             Chip::List => "Show the samples as a list".to_string(),
             Chip::Map => "Show the samples laid out by how they sound".to_string(),
         };
         let response = widgets::button_area(ui, rect, Id::unique(("browser-filter", title.as_str())), label);
         let chosen = match chip {
+            Chip::Studio(location) => state.studio.location == *location,
             Chip::Recent(group) => state.place == Some(Place::Recent(*group)),
             Chip::List => !showing_map,
             Chip::Map => showing_map,
@@ -386,6 +405,7 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
         let lit = widgets::lit_toggle_words(ui, &response, BUTTON.builder(), &[Checked], chosen, "chip");
         if response.clicked() {
             match chip {
+                Chip::Studio(location) => state.studio.action = Some((*location, String::new())),
                 Chip::Recent(group) => {
                     state.place = Some(Place::Recent(*group));
                     state.category = Place::Recent(*group).category().unwrap_or(Category::All);
@@ -419,6 +439,7 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
     painter.vline(sidebar.right() + 0.5, sidebar.y_range(), theme::hairline(rule()));
     sidebar_view(ui, sidebar, state, projects, settings.view.recent_chips, &mut out);
 
+    state.switch_source();
     if let Err(e) = suhina_plugins::trace::timed("browser rows", || state.refresh_rows(projects)) {
         out.status = Some(Status::Error(e));
     }
@@ -505,7 +526,13 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut BrowserState, key: &str, ou
             move_selection(state, if down { 1 } else { -1 });
         }
         if enter && !state.selected.is_empty() {
-            out.add = state.selected.clone();
+            if let Some(item) = state.selected.last()
+                && state.studio.folders.contains_key(&item.key)
+            {
+                state.studio.action = Some(("folder", item.key.clone()));
+            } else {
+                out.add = state.selected.iter().filter(|item| item.kind != ItemKind::Heading).cloned().collect();
+            }
             leave_search(ui.ctx(), state);
         }
         if escape {
@@ -574,6 +601,14 @@ pub fn list_keys(ui: &Ui, state: &mut BrowserState) {
     if down || up {
         move_selection(state, if down { 1 } else { -1 });
     }
+    if let Some(key) = state.selected.last().map(|item| item.key.clone())
+        && state.studio_source() == Some("suno")
+        && state.studio.folders.contains_key(&key)
+        && (right || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)))
+    {
+        state.studio.action = Some(("folder", key));
+        return;
+    }
     if !(left || right) {
         return;
     }
@@ -617,6 +652,7 @@ fn move_selection(state: &mut BrowserState, step: isize) {
 enum Chip {
     /// A kind of recent item, or all of them.
     Recent(Option<Group>),
+    Studio(&'static str),
     /// The samples as a list, or laid out by how they sound.
     List,
     Map,
@@ -716,7 +752,9 @@ fn entry_row(
         // nothing the place lists is hidden (#711).
         state.category = place.category().unwrap_or(Category::All);
         state.place = Some(place);
-        state.scroll = 0.0;
+        if !matches!(state.place, Some(Place::Studio(_))) && state.studio.source.is_none() {
+            state.scroll = 0.0;
+        }
     }
     response
 }
@@ -754,6 +792,14 @@ fn sidebar_view(
     state.drop_tag_row = None;
     state.drop_folder_before = None;
     state.drop_pill = None;
+    if state.studio.enabled {
+        title(&mut y, "Studio");
+        for (source, label) in
+            [("takes", "Takes"), ("collections", "Collections"), ("suno", "Suno"), ("lyria", "Lyria")]
+        {
+            entry_row(ui, &painter, area, &mut y, state, tier, Target::Place(Place::Studio(source)), label, None);
+        }
+    }
     let sections_list = projects.file_library_mut().sections();
     let mut slots = Vec::new();
     for (at, section) in sections_list.iter().enumerate() {
@@ -1055,7 +1101,9 @@ fn results_view(
         // the tags are assigned, the list is what excludes them ([#1196] › the filtered
         // empty answer).
         let filtered = !state.search.trim().is_empty() || !state.tag_filter.is_empty();
-        let text = if state.search.trim().is_empty() && folders == 0 && !tags {
+        let text = if state.studio_source().is_some() {
+            if state.studio.message.is_empty() { "No results" } else { state.studio.message.as_str() }
+        } else if state.search.trim().is_empty() && folders == 0 && !tags {
             "Add a folder to find samples"
         } else if tags && filtered {
             "Nothing found here with these filters"
@@ -1166,6 +1214,7 @@ fn results_view(
         // On the right: a sample's length, a device's kind, where a search found it. The
         // plug-ins' list says what each row is in its columns instead.
         let meta = match row.item.kind {
+            _ if state.studio_source().is_some() => row.context.clone(),
             _ if row.columns.is_some() => None,
             ItemKind::Sample | ItemKind::Midi => {
                 row.item.path().and_then(|p| state.info(&p, false).and_then(|i| i.seconds)).map(duration_text)
@@ -1243,7 +1292,27 @@ fn results_view(
         // is typed into (egui's default closes a menu on a click inside it too). A heading
         // (Instruments, Effects, Plug-ins) is no item and has no menu: a right-click on it
         // opened an empty one.
-        if item.kind != ItemKind::Heading {
+        if state.studio_source() == Some("suno") && state.studio.songs.contains_key(&item.key) {
+            response.context_menu(|ui| {
+                for (action, label) in [
+                    ("create", "Create from this"),
+                    ("extend", "Extend"),
+                    ("cover", "Cover"),
+                    ("split", "Split stems"),
+                    ("wav", "Save WAV..."),
+                    ("mp3", "Save MP3..."),
+                    ("stems", "View stems"),
+                ] {
+                    if action == "stems" && !state.studio.groups.contains_key(&item.key) {
+                        continue;
+                    }
+                    if crate::kit::menu::entry(ui, label, None, true).clicked() {
+                        state.studio.action = Some((action, item.key.clone()));
+                        ui.close();
+                    }
+                }
+            });
+        } else if item.kind != ItemKind::Heading {
             let menu_id = response.id.with("menu");
             let popup = egui::Popup::context_menu(&response)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -1279,6 +1348,12 @@ fn results_view(
         // The press of this click selected the row already.
         if state.handled_press.take() != key {
             click_row(state, &rows, index, modifiers);
+        }
+        if let Some(row) = rows.get(index)
+            && state.studio_source() == Some("suno")
+            && state.studio.folders.contains_key(&row.item.key)
+        {
+            state.studio.action = Some(("folder", row.item.key.clone()));
         }
         // A heading or a folder opens with a click on its name: the same rules as its chevron
         // (right below), which takes the clicks in the chevron zone instead of this one (#869).
@@ -1342,7 +1417,23 @@ fn results_view(
     if let Some(index) = drag
         && let Some(row) = rows.get(index)
     {
-        let items = if state.selected.iter().any(|s| s.key == row.item.key) {
+        let items = if state.studio_source().is_some() && row.opens && row.context.as_deref() == Some("Stems") {
+            let items: Vec<_> = state
+                .studio
+                .entries
+                .iter()
+                .skip_while(|r| r.item.key != row.item.key)
+                .skip(1)
+                .take_while(|r| r.depth > row.depth)
+                .map(|r| r.item.clone())
+                .collect();
+            if state.studio_group(&items) && state.search.trim().is_empty() {
+                items
+            } else {
+                out.status = Some(Status::Hint("Clear the filter or select up to 16 available stems".into()));
+                Vec::new()
+            }
+        } else if state.selected.iter().any(|s| s.key == row.item.key) {
             state.selected.clone()
         } else {
             vec![row.item.clone()]
@@ -1372,7 +1463,7 @@ pub(super) fn click_row(state: &mut BrowserState, rows: &[Row], index: usize, mo
     // A heading toggles in the click handling below, through the same paths a folder's
     // chevron takes, so that a click toggles it once however the pointer counts it; it never
     // selects.
-    if row.item.kind == ItemKind::Heading {
+    if row.item.kind == ItemKind::Heading && !state.studio.songs.contains_key(&row.item.key) {
         return;
     }
     if modifiers.command {
@@ -2895,7 +2986,7 @@ pub fn choose_category(state: &mut BrowserState, category: Category) {
     let again = state.category == category && state.mode == crate::browser::ResultsMode::List;
     state.mode = crate::browser::ResultsMode::List;
     let conflicts = state.place.as_ref().and_then(Place::category).is_some_and(|c| c != category);
-    if again || (conflicts && category != Category::All) {
+    if state.studio_source().is_some() || again || (conflicts && category != Category::All) {
         state.place = None;
     }
     state.category = category;
@@ -3020,7 +3111,10 @@ fn preview_strip(
     );
     drop(auto_style);
     let area = Rect::from_min_max(area.min, Pos2::new(auto.left() - PAD, area.bottom()));
-    let item = match state.selected.as_slice() {
+    let focused = state.studio.focus.as_slice();
+    let selection =
+        if state.studio_source().is_some() && state.selected.len() > 1 { focused } else { state.selected.as_slice() };
+    let item = match selection {
         [one] if matches!(one.kind, ItemKind::Sample | ItemKind::Midi) => one.clone(),
         _ => {
             // Nothing to preview picked, but a preview still sounding (its point was unpicked on
@@ -3173,9 +3267,34 @@ fn preview_strip(
         let at = crate::kit::element::PLAYHEAD.attribute("kind", "preview").look().color();
         painter.vline(played_x, wave.y_range(), Stroke::new(1.0, at));
     }
+    if state.studio_source().is_some() && state.list_focused && !state.search_focused && total > 0.0 {
+        let delta = ui.input_mut(|i| {
+            if i.consume_key(Modifiers::SHIFT, Key::ArrowLeft) {
+                -5.0
+            } else if i.consume_key(Modifiers::SHIFT, Key::ArrowRight) {
+                5.0
+            } else {
+                0.0
+            }
+        });
+        if delta != 0.0 {
+            start_preview(
+                state,
+                projects,
+                settings,
+                track,
+                &item,
+                (played + delta).clamp(0.0, (total - 0.01).max(0.0)),
+                out,
+            );
+        }
+    }
     // A click on the waveform previews from there.
     let response =
         ui.interact(wave, Id::unique("browser-preview-wave"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    if state.studio_source().is_some() {
+        response.clone().on_hover_text("Click to seek · Shift + Left / Right skips five seconds");
+    }
     if response.clicked()
         && total > 0.0
         && let Some(pointer) = response.interact_pointer_pos()
@@ -3187,6 +3306,19 @@ fn preview_strip(
 
 fn footer_view(ui: &mut Ui, area: Rect, state: &mut BrowserState, projects: &mut Projects, out: &mut BrowserOut) {
     let tier = inks();
+    if state.studio_source().is_some() {
+        let rect = area.shrink2(Vec2::new(PAD, 0.));
+        widgets::text_in(
+            &ui.painter_at(area),
+            rect,
+            Align2::LEFT_CENTER,
+            &state.studio.message,
+            theme::ui_font(theme::TEXT_SMALL),
+            tier.hint,
+        );
+        ui.interact(area, Id::unique("studio-status"), Sense::hover()).on_hover_text(&state.studio.message);
+        return;
+    }
     // The tag menus' state keys on the library's epoch too: a replaced library's tag of the
     // same id opens none of the old one's menus or drafts ([#1254] review).
     let epoch = state.tag_epoch;

@@ -78,6 +78,32 @@ impl App {
         if done {
             self.settings_changed = true;
         }
+        self.prepare_explorer(ui.ctx());
+        let mut inside = inside;
+        if self.browser.studio_source() == Some("collections") && self.engineer.studio_enabled {
+            let studio = &mut self.engineer.studio;
+            let staged = studio.has_staged_files();
+            let height = if staged {
+                236.0
+            } else if inside.width() < 255. {
+                62.
+            } else {
+                34.
+            };
+            let mut tools = inside;
+            tools.max.y = tools.min.y + f32::min(height, inside.height().max(0.) * 0.55);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(tools), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(area).intersect(tools));
+                egui::ScrollArea::vertical().id_salt("studio-collection-picker").show(ui, |ui| {
+                    if staged {
+                        studio.review_files(ui);
+                    } else {
+                        studio.load_buttons(ui);
+                    }
+                });
+            });
+            inside.min.y = tools.bottom();
+        }
         let search_key = self.keymap.label("browser.search").unwrap_or_default();
         let selected_track = self.selected_track();
         let revision = self.revision;
@@ -110,6 +136,7 @@ impl App {
                 browser_view::show(ui, inside, &mut self.browser, cx)
             })
             .inner;
+        self.finish_explorer(ui.ctx());
         // A press anywhere outside the browser gives the arrow keys back to the window.
         if ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !panel.contains(p))) {
             self.browser.list_focused = false;

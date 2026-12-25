@@ -285,7 +285,7 @@ impl Panel {
     /// follows the tags, #862).
     fn place(state: &BrowserState) -> Option<String> {
         match &state.place {
-            None => None,
+            None | Some(Place::Studio(_)) => None,
             Some(Place::Pinned) => Some("pinned".into()),
             Some(place @ (Place::Recent(_) | Place::Tag(_))) => Some(place.param()),
             Some(Place::Folder(path)) => Some(path.display().to_string()),
