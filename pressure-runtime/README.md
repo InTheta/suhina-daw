@@ -183,9 +183,73 @@ one draft. Changing the prompt, provider or destination invalidates approval.
    to load a receipt. Poll with empty params. Check provider history for
    unknown outcomes. Never automatically resubmit or mint a replacement ID.
 
-Draft text and consent are transient. Submitted receipts live in
+Consent and unsaved edits stay in memory. Submitted receipts live in
 `Music/Pressure/GenerationJobs`. After a tab change a worker may still finish
 in the library. No late callback can import into the newly selected project.
+
+### Native browser and Create requests
+
+From Arrangement or Generation use the active project ID for each command.
+Read project.list and project.info before a change. These controls use the
+attached editor and require the same local approvals as other Studio commands.
+
+1. Call `studio.browser.open` with source `takes`, `collections`, `lyria` or
+   `suno`. Pass a query, or for Suno a location and folder_id. Use `native`
+   to return to file browsing and `closed` to hide the browser.
+2. Poll `studio.browser.list` until pending clears. Inspect error, rows,
+   selected IDs, source and more. For the next page pass source suno and
+   next true. Select a listed ID with `studio.browser.select`.
+3. Use `studio.take` and `studio.select` for a local group. Inspect studio.state,
+   studio.waveform and studio.cue. Stop with studio.stop. Use studio.import
+   with the current review and optional start in beats to add the group once.
+4. For a Suno audio ID use `studio.browser.action` with id and action
+   create, cover, extend, split, download, wav or mp3. These open preparation
+   only. No provider charge is approved by a menu or browser selection.
+5. Populate Create with `studio.editDraft`. Save via `studio.saveDraft` or
+   `studio.savePreset` with empty params to use the current editor. Restore via
+   `studio.loadDraft` or `studio.loadPreset` with an optional saved id.
+   Poll studio.generationStatus with empty params for editor, result and error.
+   Review with studio.generationDraft and the intended inputs before confirming.
+
+
+The source server offers `suno_library` for read-only paging. The attached
+editor uses `studio.generationLibrary` with action `search` and the same
+fields. Set `source` to `songs`, `liked`, `workspaces`, `playlists`, `albums`,
+`voices` or `models`. Use a singular `workspace`, `playlist` or `album` with
+`folder_id` to read its songs. Pass `next_cursor` as `cursor` with the same
+query and filters even after a short or empty page. A null cursor ends the list.
+Songs and workspace contents accept `liked`, `downloaded`, `origin` and
+`visibility`. Suno searches titles and styles there. Inside Liked, a playlist
+or an album, query filtering runs on each returned page. Folder results use
+the same `songs` array and retain provider IDs even for identical names.
+Only locally recorded source and split pairs appear in `group_ids`. Missing
+pairs do not establish whether an older split exists.
+
+For a structured Suno draft, replace `prompt` with a `suno` settings object.
+Use `mode` set to `simple` with `description`, or `custom` with `lyrics`,
+`title`, `style` and `negative_style`. Instrumental creation can omit lyrics.
+The object uses Suno field names. Duration is 15-360 seconds. Omit controls
+for provider defaults. Zero is explicit. Variety is an integer from 0 to 4,
+and other controls are fractions from 0 to 1. Check account features,
+available tools, models and current costs before approval. Max mode can
+increase the cost. Use the workspace ID to choose a destination.
+
+Dedicated jobs take top-level `operation` and `audio_id` plus `suno`.
+For `extend` set `continue_at` to at least 0.4 seconds. For `cover` include
+lyrics or a voice for vocals. For `split` use only `{"mode":"two"}` or
+`{"mode":"twelve"}`. A submitted split receipt retains both IDs. An audio ID
+alone without settings prepares an unlocked download. Optional `format`
+selects exactly `wav` or `mp3`. A credit requirement stops the download.
+No worker request confirms an unlock.
+
+Use `studio.editDraft`, `studio.saveDraft`, `studio.loadDraft`,
+`studio.savePreset` and `studio.loadPreset` in the editor. Local saves live in
+`Music/Pressure/CreateDrafts` and `Music/Pressure/CreatePresets`.
+Presets omit prompts, titles, lyrics, reference audio, MIDI uploads and
+continuation points. The sources server exposes `studio_save_draft`,
+`studio_load_draft`, `studio_save_preset`, `studio_load_preset` and
+`generation_validate`. Load by saved ID or omit it for the latest file.
+The sources server has no paid submission tool.
 
 ## Browse and collect audio over MCP
 

@@ -149,7 +149,11 @@ impl Studio {
         }
     }
 
-    fn review_files(&mut self, ui: &mut Ui) {
+    pub(in crate::app) fn has_staged_files(&self) -> bool {
+        self.library.staged.is_some()
+    }
+
+    pub(in crate::app) fn review_files(&mut self, ui: &mut Ui) {
         let Some(files) = self.library.staged.as_mut() else { return };
         let mut save = false;
         let mut cancel = false;
@@ -189,19 +193,29 @@ impl Studio {
         }
     }
 
+    pub(in crate::app) fn load_buttons(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            self.file_buttons(ui);
+        });
+    }
+
+    fn file_buttons(&mut self, ui: &mut Ui) {
+        let enabled = self.pending.is_none() && self.library.staged.is_none() && !self.take_preview;
+        for (stems, label, help) in [
+            (true, "Load stems…", "Choose WAV or MP3 files to group as one stem set"),
+            (false, "Load tracks…", "Choose full songs or mixes to audition separately"),
+        ] {
+            let r = button_if(ui, label, enabled).on_hover_text(help);
+            show_focus(ui, &r);
+            if r.clicked() {
+                self.library.picker = Some(stems);
+            }
+        }
+    }
+
     pub(super) fn browse_audio(&mut self, ui: &mut Ui) -> bool {
         ui.horizontal_wrapped(|ui| {
-            let enabled = self.pending.is_none() && self.library.staged.is_none() && !self.take_preview;
-            for (stems, label, help) in [
-                (true, "Load stems…", "Choose WAV or MP3 files to group as one stem set"),
-                (false, "Load tracks…", "Choose full songs or mixes to audition separately"),
-            ] {
-                let r = button_if(ui, label, enabled).on_hover_text(help);
-                show_focus(ui, &r);
-                if r.clicked() {
-                    self.library.picker = Some(stems);
-                }
-            }
+            self.file_buttons(ui);
             if Action::Refresh.draw(ui, self.pending.is_none() && !self.take_preview).clicked()
                 || (!self.loaded && self.pending.is_none())
             {

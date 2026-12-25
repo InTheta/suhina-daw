@@ -1,7 +1,9 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod audio;
+mod browser;
 mod collect;
+mod create;
 mod inventory;
 mod jobs;
 use super::*;
@@ -15,6 +17,9 @@ fn uid(v: &V) -> R<String> {
     Ok(Uuid::parse_str(v.as_str().ok_or("Missing ID")?)?.to_string())
 }
 fn cached(id: &str) -> Option<PathBuf> {
+    cached_format(id, None)
+}
+fn cached_format(id: &str, format: Option<&str>) -> Option<PathBuf> {
     let root = home().ok()?.join("Suno");
     let dir = root.join(Uuid::parse_str(id).ok()?.to_string());
     if dir.canonicalize().ok()?.parent() != Some(root.canonicalize().ok()?.as_path()) {
@@ -22,6 +27,7 @@ fn cached(id: &str) -> Option<PathBuf> {
     }
     fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
         !p.is_symlink()
+            && format.is_none_or(|fmt| p.extension().is_some_and(|e| e == fmt))
             && p.is_file()
             && p.metadata().is_ok_and(|m| m.len() > 44)
             && matches!(p.extension().and_then(|x| x.to_str()), Some("wav" | "mp3"))
@@ -135,7 +141,29 @@ fn fetch(tool: &str, args: V) -> R<V> {
         "mcpServer/tool/call",
         json!({"threadId":t["thread"]["id"],"server":"suno","tool":tool,"arguments":args}),
     )?;
-    let data: V = serde_json::from_str(r["content"][0]["text"].as_str().ok_or("Bad response")?)?;
+    let mut data: V = if r["structuredContent"].is_object() {
+        r["structuredContent"].clone()
+    } else {
+        serde_json::from_str(r["content"][0]["text"].as_str().ok_or("Bad response")?)?
+    };
+    if tool == "account-usage" && data.is_object() {
+        data["tools"] = json!(server["tools"].as_object().ok_or("Missing tools")?.keys().collect::<Vec<_>>());
+    }
+    if tool == "audio-download"
+        && matches!(
+            data["reason"].as_str(),
+            Some(
+                "plan_required"
+                    | "format_unsupported"
+                    | "no_permission"
+                    | "quota_exhausted"
+                    | "daily_limit_exceeded"
+                    | "rate_limited"
+            )
+        )
+    {
+        return Ok(data);
+    }
     if r["isError"] == true {
         return Err(if matches!(data["code"].as_str(), Some("unauthorized" | "unauthenticated" | "invalid_token")) {
             "login"
@@ -146,25 +174,39 @@ fn fetch(tool: &str, args: V) -> R<V> {
     }
     Ok(data)
 }
-fn download(id: &str) -> R<jobs::ResultData> {
+fn download(id: &str, format: Option<&str>) -> R<jobs::ResultData> {
     use jobs::ResultData;
-    if let Some(p) = cached(id) {
+    if let Some(p) = cached_format(id, format) {
         return Ok(ResultData::Cached(p));
     }
-    let song = fetch("audio-retrieve", json!({"id":id}))?;
+    prepare(id, format, fetch)
+}
+fn prepare(id: &str, format: Option<&str>, mut read: impl FnMut(&str, V) -> R<V>) -> R<jobs::ResultData> {
+    use jobs::ResultData;
+    let song = read("audio-retrieve", json!({"id":id}))?;
     if song["status"] != "complete" {
         return Err("Not ready".into());
     }
-    for fmt in ["wav", "mp3"] {
-        let data = fetch("audio-download", json!({"id":id,"format":fmt}))?;
+    for fmt in ["wav", "mp3"].into_iter().filter(|f| format.is_none_or(|fmt| *f == fmt)) {
+        let data = read("audio-download", json!({"id":id,"format":fmt}))?;
         if data["status"] == "requires_credit" {
-            return Ok(ResultData::Failed("Unlock this song in Suno first. No credits used."));
+            return Ok(ResultData::Failed(
+                "One download credit unlocks the song and its stems in Suno. No credit used.",
+            ));
         }
         if data["status"] == "processing" {
             return Ok(ResultData::Failed("Audio is still being prepared by Suno."));
         }
-        if matches!(data["reason"].as_str(), Some("plan_required" | "format_unsupported")) {
-            continue;
+        match data["reason"].as_str() {
+            Some("plan_required" | "format_unsupported") if format.is_none() && fmt == "wav" => continue,
+            Some("plan_required" | "format_unsupported") => {
+                return Ok(ResultData::Failed("Format unavailable on this plan."));
+            }
+            Some("no_permission") => return Ok(ResultData::Failed("This account cannot download the song.")),
+            Some("quota_exhausted" | "daily_limit_exceeded" | "rate_limited") => {
+                return Ok(ResultData::Failed("Suno download limit reached."));
+            }
+            _ => {}
         }
         if data["status"] != "ok" || data["format"] != fmt {
             return Err("Refused".into());
@@ -204,6 +246,10 @@ pub fn dispatch(v: &V) -> R<V> {
     let root = home()?;
     match v["op"].as_str().unwrap_or_default() {
         "studio_files" | "studio_takes" => files(),
+        "generation_validate" => Ok(create::validate(v)),
+        "studio_save_draft" | "studio_load_draft" | "studio_save_preset" | "studio_load_preset" => {
+            create::local(&root, v)
+        }
         "studio_collect" => Ok(collect::dispatch(&root, v)),
         "generation_submit" | "generation_cancel" | "generation_status" | "generation_list" => jobs::dispatch(&root, v),
         "studio_lyria_draft" => {
@@ -239,30 +285,17 @@ pub fn dispatch(v: &V) -> R<V> {
             let a = &data["suno_account"];
             let stems = data["features"].as_array().is_some_and(|items| items.iter().any(|i| i == "generate.stems"));
             Ok(
-                json!({"ok":true,"message":format!("{} · {} credits · {} downloads",a["plan"]["name"].as_str().unwrap_or("Suno"),a["credits_remaining"],a["download_credits_remaining"]),"stems":stems,"credits":a["credits_remaining"],"downloads":a["download_credits_remaining"]}),
+                json!({"ok":true,"message":format!("{} · {} credits · {} downloads",a["plan"]["name"].as_str().unwrap_or("Suno"),a["credits_remaining"],a["download_credits_remaining"]),"stems":stems,"features":data["features"],"tools":data["tools"],"allowed_models":data["allowed_models"],"credits":a["credits_remaining"],"downloads":a["download_credits_remaining"]}),
             )
         }
         "suno_costs" => Ok(json!({"ok":true,"costs":fetch("audio-costs",json!({}))?})),
-        "suno_library" => {
-            let q = clean(v["query"].as_str().unwrap_or(""));
-            let mut result = if q.is_empty() {
-                fetch("library-list", json!({"limit":50}))?
-            } else {
-                fetch("library-search", json!({"limit":24,"query":q}))?
-            };
-            let items = result["items"].as_array_mut().ok_or("No list")?;
-            if q.is_empty() {
-                items.sort_by_key(|i| i["metadata"]["model"].is_null())
-            }
-            let songs:Vec<_>=items.iter().take(24).filter_map(|i|{let id=uid(&i["id"]).ok()?;Some(json!({"id":id,"title":clean(i["title"].as_str().unwrap_or("Untitled")),"status":i["status"],"path":cached(&id)}))}).collect();
-            Ok(json!({"ok":true,"message":format!("{} results",songs.len()),"songs":songs}))
-        }
+        "suno_library" => browser::list(&root, v, fetch),
         "suno_import" => {
             let audio_id = uid(&v["audio_id"])?;
             let mut response = jobs::dispatch(
                 &root,
                 &json!({"op":"generation_submit","provider":"suno",
-                "confirmed":true,"audio_id":audio_id,"id":Uuid::new_v4().to_string()}),
+                "confirmed":true,"format":v["format"],"audio_id":audio_id,"id":Uuid::new_v4().to_string()}),
             )?;
             response["id"] = json!(audio_id);
             response["ok"] = json!(response["state"] == "complete");
@@ -276,27 +309,9 @@ pub fn dispatch(v: &V) -> R<V> {
         }
         "studio_group" | "suno_stems" => {
             let group = uid(&v["group_id"])?;
-            let data = fetch("audio-stems-retrieve", json!({"id":uid(&v["audio_id"])?,"group_id":group}))?;
-            let mut rows = vec![];
-            for item in data["stems"].as_array().into_iter().flatten().take(24) {
-                let Ok(id) = uid(&item["audio_id"]) else { continue };
-                if !matches!(item["status"].as_str(), None | Some("complete" | "ready")) {
-                    continue;
-                }
-                let part = ["stem_type", "part", "type", "name"].iter().find_map(|k| item[*k].as_str()).unwrap_or(&id);
-                let n = item["take"].to_string().trim_matches('"').to_owned();
-                let folder = root.join("StemGroups");
-                let name = format!("{id}.json");
-                if !folder.join(&name).exists() {
-                    publish(&folder, &name, &serde_json::to_vec(&json!({"group":group,"take":n,"part":part}))?)?;
-                }
-                rows.push(
-                    json!({"title":format!("Take {n} / {part}"),"take":n,"id":id,"audio_id":id,"path":cached(&id)}),
-                )
-            }
-            Ok(
-                json!({"ok":!rows.is_empty(),"message":format!("{} ready. Retry if pending.",rows.len()),"songs":rows,"data":{"stems":rows,"status":data["status"]}}),
-            )
+            let source = uid(&v["audio_id"])?;
+            let data = fetch("audio-stems-retrieve", json!({"id":source,"group_id":group}))?;
+            browser::group(&root, &source, &group, &data)
         }
         _ => Err("Unknown operation".into()),
     }
@@ -309,6 +324,28 @@ mod tests {
         assert_ne!(take("Bring It A1-drums"), take("Bring It A2-drums"));
         assert_eq!(take("Bring It A1-backing_vocals"), "Bring It A1");
         assert_eq!(take("Song"), "Full mixes");
+    }
+    #[test]
+    fn preparation_never_unlocks_or_substitutes_an_explicit_format() {
+        for fmt in [None, Some("wav"), Some("mp3")] {
+            let mut formats = vec![];
+            let result = prepare("fixture", fmt, |tool, args| {
+                if tool == "audio-retrieve" {
+                    return Ok(json!({"status":"complete"}));
+                }
+                assert_eq!(tool, "audio-download");
+                assert!(args.get("confirm").is_none());
+                formats.push(args["format"].clone());
+                if args["format"] == "wav" {
+                    return Ok(json!({"reason":"plan_required"}));
+                }
+                Ok(json!({"status":"requires_credit"}))
+            })
+            .unwrap();
+            let jobs::ResultData::Failed(reason) = result else { panic!("unexpected preparation") };
+            assert_eq!(reason.contains("credit"), fmt != Some("wav"));
+            assert_eq!(json!(formats), fmt.map_or_else(|| json!(["wav", "mp3"]), |f| json!([f])));
+        }
     }
     #[test]
     fn no_spend() {

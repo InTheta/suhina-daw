@@ -160,7 +160,7 @@ Stem import sets `clip.addFiles` to `warp: "off"` to preserve original speed acr
 ## Native Studio mode
 
 The Studio launcher enables an application-wide workspace switcher. With tab restoration selected and no tabs to restore it starts with a blank project. Arrangement retains
-the upstream editor and F10 drawer. Generation combines Suno, take selection and Lyria.
+the upstream editor and F10 drawer. Generation focuses the native browser and opens Create below the timeline.
 Agents separates frozen meter review from explicitly authorized live MCP tasks.
 Mastering uses the current Main channel with device.add, device.addPlugin,
 device.read, device.setParam and device.setEnabled. The workspace and provider state
@@ -174,7 +174,7 @@ bounded edits. The receipt records successful commands. Partial edits remain und
 
 ### Controls and narrow windows
 
-Generation, Agents and Mastering share one transport. Play becomes Pause while
+Generation keeps the editor transport. Agents and Mastering share a compact transport. Play becomes Pause while
 running. Pause uses transport.stop with return set to here, which also ends an
 active take. Stop follows the editor's normal return behavior. Record uses the
 Arrangement recorder and Undo uses the session history. The main stereo meter
@@ -214,7 +214,7 @@ connection. The host must reload its own registration to replace that handle.
 
 ## Audition and import local takes
 
-In Generation, pick a take and play a row or drag across its waveform to hear
+In the browser, open Takes and choose a file or drag across its waveform to hear
 a specific section. The cue uses the browser preview voice and leaves arrangement
 playback and selection alone. Peak envelopes load in the background for the first
 128 available files of the active take. A missing or unreadable file has no
@@ -222,7 +222,7 @@ invented waveform. Source and codec are separate. A WAV container cannot prove
 lossless ancestry.
 
 Select the stems to keep, check the destination, then add them together. Each
-goes on its own track at beat zero with warp off. One Undo removes the group.
+goes on its own track with warp off. Drop the group at a beat or pass an optional start beat to the approved import command. The default start is zero. One Undo removes the group.
 Full mixes are separate and imported individually. The optional `requireAll`
 on `clip.addFiles` rejects skipped inputs for Studio. Omit it for stock behavior.
 
@@ -231,16 +231,33 @@ Approved attached MCP clients can operate the same picker. See the
 
 ## Browse and organize local audio
 
-In Generation, open Audio library. Choose **Load stems…** for one set of parts or
+In the native browser, open Collections. Choose **Load stems…** for one set of parts or
 **Load tracks…** to keep songs separate. Select WAV or MP3 files in the system
 picker. Review the filenames, edit the collection name and choose **Save to
 library**. Studio copies verified audio into Music/Pressure/Local. The originals
 stay where they are. Use a new name for each collection.
 
-Search a collection or filename, then filter by Stems or Full tracks and by
-Suno, Lyria or Local. Reset clears the filters. Click a row to see the
-waveforms. Select up to 16 stems or one track and use Add to arrangement.
-Loading files into the library never imports them into the current project.
+Search for a collection or filename. Expand a take and select up to 16 stems
+or a single track. Loading files into the library leaves the project alone.
+Press Shift+Left or Shift+Right to seek in a sample preview.
+
+## Suno in the browser
+
+Takes, Collections, Suno and Lyria are places in the normal browser. Suno
+uses a separate search scope. Search text in a local folder stays local.
+Browse songs, liked items, workspaces, playlists and albums. Only ready local
+files can be dragged or previewed. Use the song menu to prepare an unlocked
+WAV or MP3, inspect known stem splits, or set up a new Create request. The
+first known split is offered in the menu. A specific split can be addressed
+by its song and group IDs over MCP. Unavailable split IDs cannot be inferred
+from a title. The clip menu can reference audio still in its original Suno
+cache by ID. No clip audio is uploaded.
+
+Generation opens the native detail area for Simple or Custom creation.
+Save draft keeps local inputs and Save preset stores reusable settings.
+Switch back to Arrangement to see clip and device controls. Paid operations
+use a separate validation, review, confirmation and single submission.
+See [Create requests](../../pressure-runtime/README.md#native-browser-and-create-requests).
 
 ## Mastering measurements and matched playback
 

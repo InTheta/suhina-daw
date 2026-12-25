@@ -43,6 +43,9 @@ impl crate::App {
                     {"id":"three","title":"Night Train · alternate vocal"}
                 ]}));
                 e.studio.preview_stems();
+                self.settings.browser_open = true;
+                self.browser.place = Some(crate::browser::Place::Studio("takes"));
+                self.detail_open = true;
             }
             View::Agents => {
                 e.provider = usize::from(scene == "agents-error");

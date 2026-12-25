@@ -70,9 +70,9 @@ pub(super) fn commands() -> Vec<Value> {
         ("studio.stop", "Stop Studio cue playback.", "transport", json!({}), json!([])),
         (
             "studio.import",
-            "Start one checked import at bar 1 with warp off. Read studio.state to confirm completion.",
+            "Start one checked import with warp off at start in beats (default 0). Read studio.state to confirm completion.",
             "edit",
-            json!({"review":{"type":"string","description":"Current review token from studio.state"}}),
+            json!({"review":{"type":"string","description":"Current review token from studio.state"},"start":{"type":"number","minimum":0,"maximum":10000000}}),
             json!(["review"]),
         ),
         ("studio.waveform", "Read the waveform of a reviewed file.", "read", json!({"file":file}), json!(["file"])),
@@ -127,8 +127,12 @@ fn valid(id: &str, p: &Value) -> bool {
                 && (single || (fields.len() == 2 && p["seconds"].as_f64().is_some_and(|v| v.is_finite() && v >= 0.)))
         }
         "studio.waveform" => single && token(&p["file"], 16),
-        "studio.import" => single && token(&p["review"], 32),
-        id if id.starts_with("studio.generation") => generation::valid(id, p),
+        "studio.import" => {
+            token(&p["review"], 32)
+                && (single
+                    || (fields.len() == 2 && p["start"].as_f64().is_some_and(|s| (0.0..=10_000_000.).contains(&s))))
+        }
+        id if generation::handles(id) => generation::valid(id, p),
         id if id.starts_with("studio.master") => master::valid(id, p),
         _ => false,
     }

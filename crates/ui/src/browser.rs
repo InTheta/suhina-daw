@@ -39,6 +39,7 @@ pub(crate) fn browser_fill(kind: &str) -> egui::Color32 {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Place {
     Pinned,
+    Studio(&'static str),
     /// The recent items: of one group, or of every group (`None`, #711).
     Recent(Option<Group>),
     /// A tag's place, as one row of the sidebar's Tags section (#1196): every item that
@@ -54,6 +55,7 @@ impl Place {
     /// unambiguously ([#1254] review).
     pub fn param(&self) -> String {
         match self {
+            Self::Studio(source) => format!("studio:{source}"),
             Self::Pinned => "pinned".into(),
             Self::Recent(Some(group)) => format!("recent:{}", group.name()),
             Self::Recent(None) => "recent:all".into(),
@@ -75,7 +77,11 @@ impl Place {
             Self::Recent(Some(Group::Effects)) => Some(Category::Effects),
             Self::Recent(Some(Group::Plugins)) => Some(Category::Plugins),
             Self::Recent(Some(Group::Presets)) => Some(Category::Presets),
-            Self::Recent(Some(Group::Projects) | None) | Self::Pinned | Self::Tag(_) | Self::Folder(_) => None,
+            Self::Recent(Some(Group::Projects) | None)
+            | Self::Pinned
+            | Self::Tag(_)
+            | Self::Folder(_)
+            | Self::Studio(_) => None,
         }
     }
 
@@ -368,8 +374,30 @@ struct SearchJob {
     answer: Receiver<Vec<Found>>,
 }
 
+type SourcePosition = (String, f32, Vec<BrowserItem>);
+
+/// Source adapters supply ordinary rows. A non-file entry has a synthetic key and
+/// cannot enter the library, the preview reader or a project drop.
+#[derive(Default)]
+pub(crate) struct StudioRows {
+    pub enabled: bool,
+    pub source: Option<&'static str>,
+    pub entries: Vec<Row>,
+    pub songs: HashMap<String, String>,
+    pub stems: HashMap<String, String>,
+    pub folders: HashMap<String, String>,
+    pub action: Option<(&'static str, String)>,
+    pub message: String,
+    pub more: bool,
+    pub location: String,
+    pub groups: HashMap<String, String>,
+    pub focus: Option<BrowserItem>,
+    pub saved: HashMap<Option<&'static str>, SourcePosition>,
+}
+
 /// The browser panel's state. One for the window: it is the same whichever project shows.
 pub struct BrowserState {
+    pub(crate) studio: StudioRows,
     pub mode: ResultsMode,
     pub search: String,
     pub category: Category,
@@ -519,6 +547,7 @@ impl Default for BrowserState {
             search: String::new(),
             category: Category::All,
             place: None,
+            studio: StudioRows::default(),
             library: None,
             open: HashSet::new(),
             selected: Vec::new(),
@@ -735,6 +764,18 @@ impl BrowserState {
     /// Selects `items`, replacing the selection (for a view that is not the results list, such
     /// as another way of showing the files).
     pub fn select(&mut self, items: Vec<BrowserItem>) {
+        let mut items = items;
+        if self.studio_source().is_some() {
+            self.studio.focus = items.last().cloned();
+            if items.len() > 1 {
+                if let Some(take) = items.last().and_then(|i| self.studio.stems.get(&i.key)) {
+                    items.retain(|i| self.studio.stems.get(&i.key) == Some(take));
+                    items.truncate(16);
+                } else {
+                    items = items.pop().into_iter().collect();
+                }
+            }
+        }
         self.selected = items;
         self.selection_changed = true;
     }
@@ -770,6 +811,69 @@ impl BrowserState {
         }
     }
 
+    /// Only files in one explicitly identified stem take use the aligned drop path.
+    pub(crate) fn studio_group(&self, items: &[BrowserItem]) -> bool {
+        let Some(take) = items.first().and_then(|item| self.studio.stems.get(&item.key)) else { return false };
+        self.studio_source().is_some()
+            && items.len() <= 16
+            && items.iter().all(|item| item.kind == ItemKind::Sample && self.studio.stems.get(&item.key) == Some(take))
+    }
+
+    pub(crate) fn invalidate_studio_rows(&mut self) {
+        self.rows_key = None;
+    }
+
+    pub(crate) fn studio_source(&self) -> Option<&'static str> {
+        match self.place {
+            Some(Place::Studio(source)) => Some(source),
+            _ => None,
+        }
+    }
+
+    /// Keep the ordinary search and its selection private when entering a network source.
+    pub(crate) fn switch_source(&mut self) {
+        let source = self.studio_source();
+        if self.studio.source == source {
+            return;
+        }
+        let old = self.studio.source;
+        self.studio
+            .saved
+            .insert(old, (std::mem::take(&mut self.search), self.scroll, std::mem::take(&mut self.selected)));
+        let (query, scroll, selected) = self.studio.saved.remove(&source).unwrap_or_default();
+        self.search = query;
+        self.scroll = scroll;
+        self.selected = selected;
+        self.studio.source = source;
+        self.studio.entries.clear();
+        self.studio.location.clear();
+        self.studio.groups.clear();
+        self.studio.songs.clear();
+        self.studio.stems.clear();
+        self.studio.folders.clear();
+        self.studio.focus = None;
+        self.studio.message.clear();
+        self.studio.more = false;
+        self.anchor = None;
+        self.stop_preview = true;
+        self.rows_key = None;
+    }
+
+    fn studio_rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let mut depth = 0;
+        for entry in &self.studio.entries {
+            if entry.depth > depth {
+                continue;
+            }
+            let mut row = entry.clone();
+            row.open = row.opens && self.open.contains(row.node());
+            depth = row.depth + usize::from(row.open);
+            rows.push(row);
+        }
+        rows
+    }
+
     /// Builds the rows when what they come from changed.
     pub fn refresh_rows(&mut self, projects: &mut Projects) -> Result<(), String> {
         let revision = projects.file_library_mut().revision();
@@ -801,6 +905,14 @@ impl BrowserState {
         self.rows_key = Some(key);
         if let Some(stale) = self.search_job.take() {
             stale.cancel.store(true, Ordering::Relaxed);
+        }
+        if self.studio_source().is_some() {
+            if self.studio.source == self.studio_source() && !self.studio.entries.is_empty() {
+                self.set_rows(self.studio_rows());
+            } else {
+                self.rows.clear();
+            }
+            return Ok(());
         }
         // A tag's place is a list of the items carrying its tags: it goes as
         // `library.search` takes the place (`tag:#<id>`, joined for a place of several,

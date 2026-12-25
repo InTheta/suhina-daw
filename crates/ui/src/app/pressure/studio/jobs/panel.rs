@@ -5,7 +5,7 @@
 use super::*;
 use crate::kit::element::{accent_ink, error_ink, hint_ink, warning_ink};
 
-fn action(ui: &mut Ui, label: &str, disabled: Option<&str>) -> bool {
+pub(super) fn action(ui: &mut Ui, label: &str, disabled: Option<&str>) -> bool {
     let response = button_if(ui, label, disabled.is_none()).on_disabled_hover_text(disabled.unwrap_or_default());
     show_focus(ui, &response);
     response.clicked()
@@ -28,7 +28,7 @@ fn stage(job: &Value) -> &str {
 fn provider(job: &Value) -> &str {
     match job["provider"].as_str() {
         Some("lyria") => "Lyria 4 / OpenRouter",
-        Some("suno") if job["audio_id"].is_string() => "Suno preparation",
+        Some("suno") if job["audio_id"].is_string() && job["paid"] != true => "Suno preparation",
         Some("suno") => "Suno",
         _ => "Unknown provider",
     }
@@ -55,28 +55,47 @@ impl Studio {
                             }
                         }
                     });
-                    ui.small(if self.jobs.suno { "Suno · Text to song" } else { "OpenRouter · Text to music" });
-                    let edit = text_input(
-                        ui,
-                        egui::TextEdit::multiline(&mut self.prompt)
-                            .desired_width(ui.available_width())
-                            .desired_rows(5)
-                            .char_limit(4000)
-                            .hint_text("Describe tempo, instrumentation and arrangement…"),
-                    );
-                    edit.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Music prompt")
-                    });
-                    if edit.changed() {
+                    let before = self.editor_request();
+                    if self.jobs.suno {
+                        self.suno_settings(ui);
+                    } else {
+                        ui.small("OpenRouter · Text to music");
+                        let edit = text_input(
+                            ui,
+                            egui::TextEdit::multiline(&mut self.prompt)
+                                .desired_width(ui.available_width())
+                                .desired_rows(3)
+                                .char_limit(4000)
+                                .hint_text("Describe tempo, instrumentation and arrangement..."),
+                        );
+                        edit.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Music prompt")
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if action(ui, "Load latest MCP draft", None) {
+                                self.invalidate_job();
+                                self.submit(ui, json!({"op":"studio_draft"}));
+                            }
+                            ui.small(format!("{} / 4000", self.prompt.chars().count()));
+                        });
+                    }
+                    if self.editor_request() != before {
                         self.invalidate_job();
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if action(ui, "Load latest MCP draft", None) {
-                            self.invalidate_job();
-                            self.jobs.suno = false;
-                            self.submit(ui, json!({"op":"studio_draft"}));
+                        for (label, command) in [
+                            ("Save draft", "studio.saveDraft"),
+                            ("Load draft", "studio.loadDraft"),
+                            ("Save preset", "studio.savePreset"),
+                            ("Load preset", "studio.loadPreset"),
+                        ] {
+                            if command == "studio.savePreset" && !self.jobs.suno {
+                                continue;
+                            }
+                            if action(ui, label, None) {
+                                self.job_action(ui, command, json!({}));
+                            }
                         }
-                        ui.small(format!("{} / 4000", self.prompt.chars().count()));
                     });
                     if !matches!(
                         self.jobs.current.as_ref().and_then(|j| j["state"].as_str()),
@@ -86,15 +105,11 @@ impl Studio {
                         if action(
                             ui,
                             "Review draft",
-                            self.prompt.trim().is_empty().then_some("Describe the music first"),
+                            self.unsupported().or((!self.jobs.suno && self.prompt.trim().is_empty())
+                                .then_some("Describe the music first")),
                         ) {
                             self.confirmed = false;
-                            let name = if self.jobs.suno { "suno" } else { "lyria" };
-                            self.job_action(
-                                ui,
-                                "studio.generationDraft",
-                                json!({"provider":name,"prompt":self.prompt}),
-                            );
+                            self.job_action(ui, "studio.generationDraft", self.editor_request());
                         }
                     }
                 });
@@ -160,6 +175,23 @@ impl Studio {
         if let Some(audio) = job["audio_id"].as_str() {
             ui.label(format!("Source · {audio}"));
         }
+        if let Some(format) = job["format"].as_str() {
+            ui.small(format!("Format · {format}"));
+        }
+        if let Some(operation) = job["operation"].as_str() {
+            ui.label(format!("Operation · {operation}"));
+        }
+        if matches!(state, "draft" | "confirmed")
+            && let Some(settings) = job["suno"].as_object()
+        {
+            for (key, value) in settings {
+                ui.small(format!(
+                    "{} · {}",
+                    key.replace('_', " "),
+                    value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())
+                ));
+            }
+        }
         if let Some(destination) = job["destination"].as_str() {
             ui.small(format!("Destination · {destination}"));
         }
@@ -176,9 +208,8 @@ impl Studio {
         let busy = self.jobs.busy();
         let wait = busy.then_some("A request is in progress");
         let paid = job["paid"].as_bool().unwrap_or(true);
-        let same_request = !paid
-            || (job["prompt"].as_str().is_some_and(|p| p == self.prompt && !p.trim().is_empty())
-                && job["provider"] == if self.jobs.suno { "suno" } else { "lyria" });
+        let same_request = self.matches_editor(job);
+        let approval = wait.or_else(|| if job["suno"].is_object() { self.unsupported() } else { None });
         if !same_request && matches!(state, "draft" | "confirmed") {
             ui.colored_label(warning_ink(), "The prompt or provider changed. Cancel and review a new draft.");
         }
@@ -191,7 +222,7 @@ impl Studio {
                         self.confirmed = !self.confirmed;
                     }
                 }
-                let reason = wait
+                let reason = approval
                     .or((!same_request || !job["review"].is_string()).then_some("Review a fresh draft first"))
                     .or((paid && !self.confirmed).then_some("Accept the cost for this request first"));
                 if action(ui, "Confirm draft", reason) {
@@ -212,7 +243,7 @@ impl Studio {
                 if action(
                     ui,
                     if paid { "Submit paid request" } else { "Prepare audio" },
-                    wait.or((!same_request).then_some("Review the new prompt first")),
+                    approval.or((!same_request).then_some("Review the new prompt first")),
                 ) {
                     self.job_action(ui, "studio.generationSubmit", json!({"id":id}));
                 }
@@ -228,7 +259,18 @@ impl Studio {
                 }
             }
             "submitted" => {
-                ui.small("Choose an unlocked result to prepare for preview.");
+                if job["group_id"].is_string() && job["audio_id"].is_string() {
+                    if action(ui, "Find split stems", wait) {
+                        self.jobs.reveal = Some("suno");
+                        self.job_action(
+                            ui,
+                            "studio.generationLibrary",
+                            json!({"action":"stems","audio_id":job["audio_id"],"group_id":job["group_id"]}),
+                        );
+                    }
+                } else {
+                    ui.small("Choose an unlocked result to prepare for preview.");
+                }
                 for audio in job["audio_ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     ui.push_id(audio, |ui| {
                         ui.label(audio);
@@ -245,7 +287,7 @@ impl Studio {
                     self.jobs.history.retain(|entry| entry["id"] != id);
                     let mut receipt = job.clone();
                     if let Some(record) = receipt.as_object_mut() {
-                        for field in ["prompt", "review", "path"] {
+                        for field in ["prompt", "suno", "review", "path"] {
                             record.remove(field);
                         }
                     }
@@ -295,6 +337,26 @@ mod tests {
             .build_ui_state(|ui, studio: &mut Studio| studio.job_panel(ui), s)
     }
 
+    #[test]
+    fn narrow_create_panel_uses_native_controls_and_stages_without_a_worker() {
+        let mut h = panel(Value::Null);
+        assert!(matches!(h.state().page, Page::Agents));
+        h.state_mut().jobs.current = None;
+        h.state_mut().set_destination(Some((1, 1)), "Project");
+        h.state_mut().create_from_browser("song-1", "Same title", "create").unwrap();
+        h.run();
+        for label in ["Simple", "Custom", "Workspaces", "Save draft", "Save preset", "Review draft"] {
+            assert!(h.get_by_label(label).rect().right() <= 246., "{label}");
+        }
+        h.get_by_label("Custom").click();
+        h.run();
+        assert_eq!(h.state().editor_request()["mode"], "custom");
+        assert!(h.state().editor_request()["suno"].get("reference_audio_ids").is_none());
+        h.get_by_label("Simple").click();
+        h.run();
+        assert_eq!(h.state().editor_request()["suno"]["reference_audio_ids"], json!(["song-1"]));
+        assert!(!h.state().jobs.busy());
+    }
     #[test]
     fn accepting_cost_unlocks_only_confirmation() {
         let mut h = panel(json!({"id":"test","state":"draft","prompt":"Quiet piano","provider":"lyria",

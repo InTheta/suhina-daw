@@ -102,10 +102,10 @@ impl Action {
 
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
 pub(super) enum Page {
-    #[default]
     Stems,
     Suno,
     Create,
+    #[default]
     Agents,
     Master,
 }
@@ -137,6 +137,7 @@ pub(in crate::app) struct Studio {
     confirmed: bool,
     pending: Option<Receiver<Result<Value, String>>>,
     loaded: bool,
+    revision: u64,
     status: String,
 }
 impl Studio {
@@ -171,7 +172,7 @@ impl Studio {
         ui.separator();
         self.poll(ui);
     }
-    pub(super) fn poll(&mut self, ui: &mut Ui) {
+    pub(in crate::app) fn poll(&mut self, ui: &mut Ui) {
         self.poll_jobs(ui.ctx());
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
@@ -186,6 +187,19 @@ impl Studio {
                 }
             }
         }
+    }
+    pub(in crate::app) fn browser_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(in crate::app) fn browser_message(&self) -> &str {
+        &self.status
+    }
+    pub(in crate::app) fn refresh_browser(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        if self.pending.is_some() || self.take_preview || self.take_import.is_some() {
+            return Err("Wait for the current library operation".into());
+        }
+        self.submit_ctx(ctx, json!({"op":"studio_files"}));
+        self.pending.as_ref().map(|_| ()).ok_or_else(|| self.status.clone())
     }
     fn submit(&mut self, ui: &Ui, payload: Value) {
         self.submit_ctx(ui.ctx(), payload);

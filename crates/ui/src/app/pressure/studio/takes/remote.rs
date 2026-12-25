@@ -67,7 +67,7 @@ fn keys(id: &str, params: &Value) -> Result<(), String> {
         "studio.select" => &["files", "all"],
         "studio.cue" => &["file", "seconds"],
         "studio.waveform" => &["file"],
-        "studio.import" => &["review"],
+        "studio.import" => &["review", "start"],
         _ => return Err("Unknown Studio command".into()),
     };
     if params.as_object().is_none_or(|p| p.keys().any(|k| !allowed.contains(&k.as_str()))) {
@@ -76,7 +76,31 @@ fn keys(id: &str, params: &Value) -> Result<(), String> {
     Ok(())
 }
 
+type BrowserFile = (String, String, String, bool, String, String, Option<BrowserItem>);
 impl Studio {
+    pub(in crate::app) fn browser_revision(&self) -> u64 {
+        self.revision
+    }
+    pub(in crate::app) fn browser_files(&self) -> Vec<BrowserFile> {
+        self.takes
+            .iter()
+            .flat_map(|(take, rows)| {
+                let id = opaque(take);
+                rows.iter().enumerate().map(move |(index, row)| {
+                    (
+                        id.clone(),
+                        opaque((self.destination, take, index, &row.path, row.stamp)),
+                        take.name.clone(),
+                        take.full_mix,
+                        row.metadata["source"].as_str().unwrap_or_default().to_owned(),
+                        row.name.clone(),
+                        if row.unavailable.is_none() { row.item.clone() } else { None },
+                    )
+                })
+            })
+            .collect()
+    }
+
     pub(in crate::app) fn remote_notice(&self) -> String {
         display(&self.notice)
     }
@@ -258,6 +282,10 @@ impl Studio {
                     if rows.iter().take(index).filter(|r| r.unavailable.is_none() && r.path.is_some()).count() >= 128 {
                         return Err("Waveforms are limited to the first 128 available files per take".into());
                     }
+                    // The native browser owns its preview. Harvest the MCP envelope
+                    // here even if the old take drawer has never been drawn.
+                    self.waves
+                        .update(None, rows.iter().filter(|r| r.unavailable.is_none()).filter_map(|r| r.path.as_ref()));
                     let peaks = self.waves.get(&path);
                     if peaks.is_some_and(|points| points.is_empty()) {
                         return Err("Waveform unavailable for this file".into());
@@ -275,6 +303,9 @@ impl Studio {
                 self.cue = Some(Some(path));
             }
             "studio.import" => {
+                if params.get("start").is_some_and(|s| s.as_f64().is_none_or(|b| !(0.0..=10_000_000.).contains(&b))) {
+                    return Err("Choose a valid import beat".into());
+                }
                 let provided = params["review"].as_str().ok_or("Review the selected files before importing")?;
                 let binding = self.review_binding().ok_or("No reviewed selection")?;
                 if !self.take_review.as_ref().is_some_and(|(key, prior)| key == provided && *prior == binding) {
@@ -324,7 +355,7 @@ mod tests {
                 [("A", "bass.wav", false), ("A", "drums.wav", false), ("B", "song.wav", true), ("B", "other.wav", true)]
             {
                 let path = folder.join(file);
-                fs::write(&path, b"test version").unwrap();
+                suhina_test_support::write_wav(&path, 48000, 1, suhina_test_support::WavFormat::Int16, &[0.25; 1024]);
                 let meta = path.metadata().unwrap();
                 let modified = meta.modified().unwrap().duration_since(SystemTime::UNIX_EPOCH).unwrap();
                 files.push(json!({"take":take,"path":path,"full_mix":full,"source":"Local","codec":"WAV",
@@ -358,8 +389,11 @@ mod tests {
         assert_eq!(f.studio.cue.take(), Some(Some(f.home.join("Music/Pressure/Local/bass.wav"))));
         f.run("studio.stop", json!({})).unwrap();
         assert_eq!(f.studio.cue.take(), Some(None));
+        f.run("studio.waveform", json!({"file":file})).unwrap();
+        f.studio.waves.drain_test();
         let wave = f.run("studio.waveform", json!({"file":file})).unwrap();
-        assert_eq!(wave["waveform_pending"], true);
+        assert_eq!(wave["waveform_pending"], false);
+        assert_eq!(wave["waveform"].as_array().unwrap().len(), 768);
         let selection = f.run("studio.select", json!({"files":[file]})).unwrap();
         assert_eq!(selection["selected_count"], 1);
         let params = json!({"review":selection["review"]});

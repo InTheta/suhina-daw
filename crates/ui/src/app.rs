@@ -3596,6 +3596,19 @@ impl App {
 
     /// Runs one command and shows its outcome in the status bar.
     pub fn run(&mut self, action: &Action) {
+        if action.id == "studio.browser.action" && self.studio_enabled() {
+            if let Some(ctx) = self.frame_ctx.clone() {
+                match self.engineer.studio.create_from_browser(
+                    action.params["id"].as_str().unwrap_or_default(),
+                    action.params["title"].as_str().unwrap_or_default(),
+                    action.params["action"].as_str().unwrap_or_default(),
+                ) {
+                    Ok(()) => self.open_studio_create(&ctx, None),
+                    Err(message) => self.status = Status::Hint(message),
+                }
+            }
+            return;
+        }
         if self.run_color_window_action(action) {
             return;
         }
@@ -4479,14 +4492,40 @@ impl App {
         }
         self.pressure_was_visible = pressure::visible(ui.ctx());
         let studio_full = self.engineer.full() && self.session().is_some();
-        if self.pressure_was_visible || studio_full {
+        self.enable_suno_clip_actions(ui.ctx());
+        if self.pressure_was_visible || studio_full || self.studio_enabled() || self.engineer.creating() {
             let id = self.projects.active().map(|p| p.0);
             let name = self.projects.active().and_then(|id| self.projects.name(id)).unwrap_or("Untitled");
             self.engineer.studio.set_destination(self.studio_target(), name);
-            if let Ok(session) = self.projects.session_mut(None)
+            self.engineer.studio.poll(ui);
+            if (self.pressure_was_visible || studio_full)
+                && let Ok(session) = self.projects.session_mut(None)
                 && self.engineer.draw(ui, session, id, &mut self.browser.drag)
             {
                 self.revision += 1;
+            }
+            if let Some(source) = self.engineer.studio.requested_source() {
+                if source == "suno" {
+                    self.set_browser_open(true);
+                    self.browser.place = Some(crate::browser::Place::Studio("suno"));
+                    self.browser.switch_source();
+                } else if let Err(message) =
+                    self.explorer_command("studio.browser.open", &json!({"source":source,"query":""}))
+                {
+                    self.status = Status::Hint(message);
+                }
+            }
+            if let Some(place) = self.engineer.browser_jump.take() {
+                if place == "create" {
+                    self.open_studio_create(ui.ctx(), None);
+                } else {
+                    if pressure::visible(ui.ctx()) {
+                        pressure::toggle(ui.ctx());
+                    }
+                    if let Err(error) = self.explorer_command("studio.browser.open", &json!({"source":place})) {
+                        self.status = Status::Hint(error);
+                    }
+                }
             }
             let studio = &mut self.engineer.studio;
             if std::mem::take(&mut studio.refresh_plugins) {
@@ -4776,7 +4815,8 @@ impl App {
             let probe = dragged.as_ref().and_then(|items| {
                 self.drag_pointer(ui.ctx()).map(|pointer| DropProbe {
                     separate: items.iter().filter(|i| i.kind.is_file_clip()).count() > 1
-                        && ui.input(|i| i.modifiers.command) != self.settings.drop_separate,
+                        && (self.browser.studio_group(items)
+                            || ui.input(|i| i.modifiers.command) != self.settings.drop_separate),
                     dropped,
                     empty_tracks,
                     ..DropProbe::new(pointer, items)

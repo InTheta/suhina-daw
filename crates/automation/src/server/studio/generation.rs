@@ -5,6 +5,15 @@
 //! reviewed job state, cost decision and transition checks. This layer validates wire data.
 use super::{Value, json};
 
+mod browser;
+pub(super) fn handles(id: &str) -> bool {
+    id.starts_with("studio.generation")
+        || id.starts_with("studio.browser.")
+        || matches!(
+            id,
+            "studio.saveDraft" | "studio.loadDraft" | "studio.savePreset" | "studio.loadPreset" | "studio.editDraft"
+        )
+}
 const UUID_PATTERN: &str = "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$";
 
 pub(super) fn commands() -> Vec<Value> {
@@ -15,7 +24,7 @@ pub(super) fn commands() -> Vec<Value> {
             "studio.generationDraft",
             "Draft an unlocked Suno preparation by audio_id, or a paid Suno or Lyria generation by prompt. No submission.",
             "change",
-            json!({"provider":{"type":"string","enum":["suno","lyria"]},"audio_id":uuid,"prompt":{"type":"string","minLength":1,"maxLength":4000}}),
+            browser::draft_fields(),
             json!(["provider"]),
         ),
         (
@@ -64,33 +73,23 @@ pub(super) fn commands() -> Vec<Value> {
             "studio.generationLibrary",
             "Check Suno status or costs, search songs, inspect existing stems or analysis, or load the latest local draft.",
             "change",
-            json!({"action":{"type":"string","enum":["status","costs","search","stems","analysis","draft"]},"query":{"type":"string","maxLength":200},"audio_id":uuid,"group_id":uuid}),
+            browser::library(),
             json!(["action"]),
         ),
     ] {
         let mut schema =
             json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
-        match id {
-            "studio.generationDraft" => {
-                schema["maxProperties"] = json!(2);
-                schema["oneOf"] = json!([
-                    {"properties":{"provider":{"const":"suno"}},"required":["audio_id"]},
-                    {"required":["prompt"]}
-                ]);
-            }
-            "studio.generationLibrary" => {
-                schema["oneOf"] = json!([
-                    {"properties":{"action":{"enum":["status","costs","draft"]}},"maxProperties":1},
-                    {"properties":{"action":{"const":"search"}},"not":{"anyOf":[{"required":["audio_id"]},{"required":["group_id"]}]}},
-                    {"properties":{"action":{"const":"stems"}},"required":["audio_id","group_id"],"maxProperties":3},
-                    {"properties":{"action":{"const":"analysis"}},"required":["audio_id"],"maxProperties":2}
-                ]);
-            }
-            _ => {}
+        if id == "studio.generationDraft" {
+            schema["oneOf"] = json!([
+            {"required":["prompt"]},
+            {"required":["suno"],"properties":{"provider":{"const":"suno"}}},
+            {"required":["audio_id"],"not":{"required":["suno"]},"properties":{"provider":{"const":"suno"}}}
+            ]);
         }
         list.push(json!({"id":id,"target":"project","effect":effect,"params":schema,
-            "label":format!("{label} Use command_run with the active project ID in Generation.")}));
+            "label":format!("{label} Use command_run with the active project ID in Arrangement or Generation.")}));
     }
+    list.extend(browser::commands());
     list
 }
 
@@ -109,16 +108,7 @@ pub(super) fn valid(id: &str, p: &Value) -> bool {
     let Some(map) = p.as_object() else { return false };
     let job = || map.len() == 1 && uuid(&p["id"]);
     match id {
-        "studio.generationDraft" => {
-            map.len() == 2
-                && match p["provider"].as_str() {
-                    Some("suno") if map.contains_key("audio_id") => uuid(&p["audio_id"]),
-                    Some("suno" | "lyria") => p["prompt"]
-                        .as_str()
-                        .is_some_and(|s| !s.trim().is_empty() && !s.contains('\0') && s.chars().count() <= 4000),
-                    _ => false,
-                }
-        }
+        "studio.generationDraft" => browser::valid(id, p),
         "studio.generationConfirm" => {
             map.len() == 3
                 && uuid(&p["id"])
@@ -132,18 +122,12 @@ pub(super) fn valid(id: &str, p: &Value) -> bool {
         "studio.generationList" => map.is_empty(),
         "studio.generationLibrary" => match p["action"].as_str() {
             Some("status" | "costs" | "draft") => map.len() == 1,
-            Some("search") => {
-                map.len() == 1
-                    || (map.len() == 2
-                        && p["query"]
-                            .as_str()
-                            .is_some_and(|s| s.chars().count() <= 200 && !s.contains(char::is_control)))
-            }
+            Some("search" | "voices" | "models" | "workspaces") => browser::valid_library(p),
             Some("analysis") => map.len() == 2 && uuid(&p["audio_id"]),
             Some("stems") => map.len() == 3 && uuid(&p["audio_id"]) && uuid(&p["group_id"]),
             _ => false,
         },
-        _ => false,
+        _ => browser::valid(id, p),
     }
 }
 

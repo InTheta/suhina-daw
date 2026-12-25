@@ -101,6 +101,18 @@ fn source_and_mix_protocol() -> R<()> {
     let result = peer.call("studio_lyria_draft", json!({"prompt":"test beat"}))?;
     assert_eq!(result["sent"], false);
     assert!(peer.call("studio_lyria", json!({"confirmed":true})).is_err());
+    let settings =
+        json!({"provider":"suno","mode":"custom","suno":{"lyrics":"fixture","style":"test","controls":{"variety":0}}});
+    assert_eq!(peer.call("generation_validate", settings.clone())?["ok"], true);
+    let draft = peer.call("studio_save_draft", settings.clone())?;
+    let loaded = peer.call("studio_load_draft", json!({"id":draft["id"]}))?;
+    assert_eq!(loaded["suno"], settings["suno"]);
+    assert_eq!(loaded["sent"], false);
+    let preset = peer.call("studio_save_preset", settings)?;
+    assert_eq!(peer.call("studio_load_preset", json!({}))?["id"], preset["id"]);
+    assert!(preset["suno"].get("lyrics").is_none());
+    let tools = peer.request("tools/list", json!({}))?;
+    assert!(!tools["tools"].as_array().unwrap().iter().any(|t| t["name"] == "generation_submit"));
     let mut c = command(&exe);
     c.env("USERPROFILE", dir.path());
     let reply: V = serde_json::from_str(&run(c, r#"{"op":"studio_draft"}"#, 10)?)?;
