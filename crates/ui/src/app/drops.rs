@@ -1447,7 +1447,15 @@ impl App {
 
     /// A reviewed selection from one take, in review order. Ordinary song drops remain separate.
     pub(super) fn import_pressure_take(&mut self, items: &[BrowserItem], stamps: Vec<(u64, std::time::SystemTime)>) {
-        match take::Reviewed::new(self, items, stamps) {
+        self.import_pressure_at(items, stamps, 0.);
+    }
+    pub(super) fn import_pressure_at(
+        &mut self,
+        items: &[BrowserItem],
+        stamps: Vec<(u64, std::time::SystemTime)>,
+        start: f64,
+    ) {
+        match take::Reviewed::new(self, items, stamps, start) {
             Ok(take) => take.start(self),
             Err(message) => self.take_error(message),
         }
@@ -1471,6 +1479,24 @@ impl App {
     }
 
     pub(super) fn drop_items(&mut self, items: &[BrowserItem], target: DropTarget, separate: bool) {
+        if items.len() > 1
+            && self.browser.studio_group(items)
+            && let DropTarget::NewTracks { beat: Some(beat), scene: None } | DropTarget::Lane { beat, .. } = &target
+        {
+            let stamps = items
+                .iter()
+                .map(|item| {
+                    let info = item.path()?.metadata().ok()?;
+                    Some((info.len(), info.modified().ok()?))
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(stamps) = stamps {
+                self.import_pressure_at(items, stamps, *beat);
+            } else {
+                self.take_error("One or more stems are missing. Refresh the browser.");
+            }
+            return;
+        }
         let guard_target = target.clone();
         let Some(mut plan) = self.plan_drop_with_resources(items, target.clone(), separate) else {
             self.status =

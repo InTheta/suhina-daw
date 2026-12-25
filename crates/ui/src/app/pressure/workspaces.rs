@@ -24,10 +24,12 @@ enum View {
 }
 
 #[derive(Default)]
-pub(super) struct Workspace {
+pub(in crate::app) struct Workspace {
     pub(super) preview_peak: Option<f32>,
     tab_ids: [Option<egui::Id>; 4],
     view: View,
+    pub(in crate::app) create_height: f32,
+    open_create: bool,
     goal: String,
     access: bool,
     pending_connections: usize,
@@ -57,7 +59,7 @@ impl Workspace {
         self.view == View::Generation
     }
     pub(super) fn full(&self) -> bool {
-        self.view != View::Arrangement
+        matches!(self.view, View::Agents | View::Mastering)
     }
     fn receive(&mut self, ui: &Ui) {
         if let Some(rx) = &self.probe {
@@ -316,8 +318,22 @@ const TABS: [(View, &str); 4] = [
 use super::studio::show_focus;
 
 impl crate::app::App {
+    pub(in crate::app) fn open_studio_create(&mut self, ctx: &Context, audio_id: Option<&str>) {
+        self.engineer.open_workspace(ctx, View::Generation);
+        self.engineer.workspace.open_create = false;
+        self.detail_open = true;
+        self.set_browser_open(true);
+        if let Some(id) = audio_id {
+            let _ = self.engineer.studio.create_from_browser(id, "", "create");
+        }
+        ctx.request_repaint();
+    }
+
     pub(in crate::app) fn studio_navigation(&mut self, ui: &mut Ui, project: &str, timing: &str) {
         self.engineer.navigation(ui, project, timing);
+        if std::mem::take(&mut self.engineer.workspace.open_create) {
+            self.open_studio_create(ui.ctx(), None);
+        }
         if !self.engineer.full() || self.projects.len() < 2 || self.dialog_holds_actions() {
             return;
         }
@@ -374,6 +390,7 @@ impl Engineer {
             toggle(ctx);
         }
         self.workspace.view = page;
+        self.workspace.open_create = page == View::Generation;
         self.workspace.consent = false;
         if page == View::Mastering {
             self.studio.refresh_plugins = true;
@@ -409,6 +426,9 @@ impl Engineer {
 
     pub(super) fn mastering_open(&self) -> bool {
         self.workspace.view == View::Mastering
+    }
+    pub(in crate::app) fn creating(&self) -> bool {
+        self.studio_enabled && self.workspace.generation()
     }
     pub(in crate::app) fn full(&self) -> bool {
         self.workspace.full()
@@ -504,13 +524,7 @@ impl Engineer {
             }
         });
     }
-    pub(super) fn full_page(
-        &mut self,
-        ui: &mut Ui,
-        s: &mut Session,
-        id: Option<u32>,
-        drag: &mut Option<Vec<BrowserItem>>,
-    ) -> bool {
+    pub(super) fn full_page(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>) -> bool {
         if self.workspace.owner != id {
             self.workspace.owner = id;
             self.workspace.probe = None;
@@ -521,11 +535,6 @@ impl Engineer {
             self.workspace.notice.clear();
             self.studio.notice.clear();
         }
-        self.studio.poll(ui);
-        if let Some(update) = self.studio.take_library_update() {
-            self.suno.receive_songs(&update);
-        }
-        self.suno.poll(ui.ctx());
         let mut changed = strip(ui, s, &mut self.workspace);
         if s.arrangement_versions().1.is_some() {
             ui.label("Return to Current in F10 to resume editing.");
@@ -534,18 +543,6 @@ impl Engineer {
         ui.add_space(6.);
         let view = self.workspace.view;
         workspace_sections(ui, view, |ui, section| match (view, section) {
-            (View::Generation, 0) => {
-                ui.heading("Suno library");
-                self.suno.draw(ui, drag, &mut self.studio);
-            }
-            (View::Generation, 1) => {
-                ui.heading("Audio library");
-                self.studio.stems(ui);
-            }
-            (View::Generation, 2) => {
-                ui.heading("Create audio");
-                self.studio.create(ui);
-            }
             (View::Agents, 0) => {
                 ui.heading("Agent connection");
                 self.workspace.connection_panel(ui, s, id);

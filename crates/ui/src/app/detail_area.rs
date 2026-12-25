@@ -539,6 +539,58 @@ impl App {
         // draws in the room it shares with the view; its panel clips what it holds (`overflow`).
         let mut styled_ui = styled_ui.clipped_to(area.union(splitter));
         let ui = &mut *styled_ui;
+        if self.engineer.creating() {
+            self.end_other_ara_preview(None);
+            self.place_editors(&[]);
+            self.piano_roll.focused = false;
+            self.audio_editor.set_focused(false);
+            actions.extend(self.piano_roll.stop_audition());
+            actions.extend(self.piano_roll.settle_on_hide());
+            self.arrangement.focus = None;
+            self.detail_drop = None;
+            if splitter.is_positive() {
+                let divider = crate::kit::divider::show(
+                    ui,
+                    crate::kit::divider::Divider {
+                        name: "detail-splitter",
+                        key: Id::unique("detail-splitter"),
+                        strip: splitter,
+                        across: false,
+                        label: "Create panel splitter",
+                        size: laid.height(),
+                        grows_forward: laid.center().y < main.center().y,
+                        bounds: (0., area.height()),
+                        closed: false,
+                    },
+                );
+                if divider.response.double_clicked() {
+                    self.engineer.workspace.create_height = 0.;
+                } else if let Some(h) = divider.size {
+                    self.engineer.workspace.create_height = h.max(120.);
+                }
+                paint_splitter(ui, splitter, &divider.style, false);
+            }
+            let content = panel_style.paint(ui.painter(), laid).content.shrink(5.);
+            if content.is_positive() {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt("create-detail")
+                        .max_rect(content)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        ui.set_clip_rect(ui.clip_rect().intersect(content));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong("Create");
+                            if crate::kit::controls::button(ui, "Return to clip / devices").clicked() {
+                                self.engineer.show_arrangement();
+                            }
+                        });
+                        self.engineer.studio.job_panel(ui);
+                    },
+                );
+            }
+            return main;
+        }
         // The detail view's track-scoped temp state (ARA tab, stage order) is per project.
         detail_view::set_list_project(ui.ctx(), self.projects.active().map_or(0, |project| project.0));
         let stacked = self.settings.device_layout == DeviceLayout::Stack;

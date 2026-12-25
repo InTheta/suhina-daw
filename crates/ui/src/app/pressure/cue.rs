@@ -21,8 +21,9 @@ impl App {
         if self.engineer.studio.cue.is_none() && self.engineer.cue_owner.is_none() {
             return;
         }
-        let visible =
-            self.engineer.workspace.generation() || (super::visible(ctx) && self.engineer.studio.page == Page::Stems);
+        let visible = self.studio_browser_visible()
+            || self.engineer.workspace.generation()
+            || (super::visible(ctx) && self.engineer.studio.page == Page::Stems);
         let Some(target) = self.studio_target().filter(|_| visible) else {
             self.stop_studio_cue();
             return;

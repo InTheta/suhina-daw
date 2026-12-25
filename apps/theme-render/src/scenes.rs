@@ -214,7 +214,7 @@ pub fn scenes() -> Vec<Scene> {
 pub fn studio() -> Vec<Scene> {
     let mut list = Vec::new();
     for (page, heading) in [
-        ("generation", "Suno library"),
+        ("generation", "Create"),
         ("agents-busy", "Agent connection"),
         ("agents-error", "Agent connection"),
         ("mastering", "Signal chain"),

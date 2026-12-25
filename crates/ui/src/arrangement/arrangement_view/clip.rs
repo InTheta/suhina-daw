@@ -349,6 +349,11 @@ pub(super) fn clip_box<'a>(
             && shown.iter().any(|c| c.stack_key.0 != shown[0].stack_key.0);
         let links = menus::ClipLinks { linked: clip.linked, linkable };
         menus::clip_menu(ui, lane.track, &menu_clips, stack, clip.enabled, links, &clip.name, actions);
+        if menu_clips.len() == 1
+            && let Some(audio) = &clip.audio_view
+        {
+            crate::App::suno_clip_actions(ui, &audio.file, &clip.name, actions);
+        }
         // Consolidate joins every clip of the menu's on this track, from the first start to the
         // last end, so two selected clips become one.
         let joined = menu_clips

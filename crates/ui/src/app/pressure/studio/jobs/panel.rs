@@ -261,6 +261,7 @@ impl Studio {
             "submitted" => {
                 if job["group_id"].is_string() && job["audio_id"].is_string() {
                     if action(ui, "Find split stems", wait) {
+                        self.jobs.reveal = Some("suno");
                         self.job_action(
                             ui,
                             "studio.generationLibrary",

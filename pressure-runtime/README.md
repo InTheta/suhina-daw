@@ -189,6 +189,29 @@ in the library. No late callback can import into the newly selected project.
 
 ### Native browser and Create requests
 
+From Arrangement or Generation use the active project ID for each command.
+Read project.list and project.info before a change. These controls use the
+attached editor and require the same local approvals as other Studio commands.
+
+1. Call `studio.browser.open` with source `takes`, `collections`, `lyria` or
+   `suno`. Pass a query, or for Suno a location and folder_id. Use `native`
+   to return to file browsing and `closed` to hide the browser.
+2. Poll `studio.browser.list` until pending clears. Inspect error, rows,
+   selected IDs, source and more. For the next page pass source suno and
+   next true. Select a listed ID with `studio.browser.select`.
+3. Use `studio.take` and `studio.select` for a local group. Inspect studio.state,
+   studio.waveform and studio.cue. Stop with studio.stop. Use studio.import
+   with the current review and optional start in beats to add the group once.
+4. For a Suno audio ID use `studio.browser.action` with id and action
+   create, cover, extend, split, download, wav or mp3. These open preparation
+   only. No provider charge is approved by a menu or browser selection.
+5. Populate Create with `studio.editDraft`. Save via `studio.saveDraft` or
+   `studio.savePreset` with empty params to use the current editor. Restore via
+   `studio.loadDraft` or `studio.loadPreset` with an optional saved id.
+   Poll studio.generationStatus with empty params for editor, result and error.
+   Review with studio.generationDraft and the intended inputs before confirming.
+
+
 The source server offers `suno_library` for read-only paging. The attached
 editor uses `studio.generationLibrary` with action `search` and the same
 fields. Set `source` to `songs`, `liked`, `workspaces`, `playlists`, `albums`,

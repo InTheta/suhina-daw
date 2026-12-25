@@ -11,7 +11,9 @@ use std::{
 };
 use suhina_session::Session;
 
+mod clip_source;
 mod cue;
+pub(super) mod explorer;
 mod master;
 mod playback;
 mod studio;
@@ -40,11 +42,13 @@ struct Row {
 }
 #[derive(Default)]
 pub(super) struct Engineer {
+    pub(super) browser_jump: Option<&'static str>,
     suno: Suno,
-    workspace: workspaces::Workspace,
+    pub(super) workspace: workspaces::Workspace,
     master: master::Master,
     assistant: master::assistant::Assistant,
     pub(super) studio_enabled: bool,
+    pub(super) explorer: explorer::Explorer,
     pub(super) studio: studio::Studio,
     cue_owner: Option<((u32, u64), Option<std::path::PathBuf>)>,
     provider: usize,
@@ -423,6 +427,7 @@ impl Engineer {
             assistant: if same_tab { std::mem::take(&mut self.assistant) } else { Default::default() },
             identity: key,
             benchmark: self.benchmark.take(),
+            explorer: std::mem::take(&mut self.explorer),
             studio: std::mem::take(&mut self.studio),
             cue_owner: self.cue_owner.take(),
             workspace: std::mem::take(&mut self.workspace),
@@ -770,7 +775,7 @@ impl Engineer {
             }
         }
         if self.workspace.full() {
-            return self.full_page(ui, s, id, drag);
+            return self.full_page(ui, s, id);
         }
         let mut applied = false;
         let max = (ui.available_width() * 0.55).clamp(210., 680.);
@@ -844,6 +849,18 @@ impl Engineer {
                     self.studio.page = Page::Agents;
                 }
                 self.studio.tabs(ui, s.comparing_mix());
+                if self.studio_enabled
+                    && let Some(place) = match self.studio.page {
+                        Page::Suno => Some("suno"),
+                        Page::Stems => Some("takes"),
+                        Page::Create => Some("create"),
+                        _ => None,
+                    }
+                {
+                    self.browser_jump = Some(place);
+                    self.studio.page = Page::Agents;
+                    return;
+                }
                 self.suno.poll(ui.ctx());
                 match self.studio.page {
                     Page::Suno => return self.suno.draw(ui, drag, &mut self.studio),

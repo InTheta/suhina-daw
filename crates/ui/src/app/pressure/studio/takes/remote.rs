@@ -67,7 +67,7 @@ fn keys(id: &str, params: &Value) -> Result<(), String> {
         "studio.select" => &["files", "all"],
         "studio.cue" => &["file", "seconds"],
         "studio.waveform" => &["file"],
-        "studio.import" => &["review"],
+        "studio.import" => &["review", "start"],
         _ => return Err("Unknown Studio command".into()),
     };
     if params.as_object().is_none_or(|p| p.keys().any(|k| !allowed.contains(&k.as_str()))) {
@@ -299,6 +299,9 @@ impl Studio {
                 self.cue = Some(Some(path));
             }
             "studio.import" => {
+                if params.get("start").is_some_and(|s| s.as_f64().is_none_or(|b| !(0.0..=10_000_000.).contains(&b))) {
+                    return Err("Choose a valid import beat".into());
+                }
                 let provided = params["review"].as_str().ok_or("Review the selected files before importing")?;
                 let binding = self.review_binding().ok_or("No reviewed selection")?;
                 if !self.take_review.as_ref().is_some_and(|(key, prior)| key == provided && *prior == binding) {

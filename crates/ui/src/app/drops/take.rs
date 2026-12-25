@@ -12,6 +12,7 @@ const LIMIT: usize = 16;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) struct Reviewed {
+    start: f64,
     identity: u64,
     source: Option<PathBuf>,
     paths: Vec<PathBuf>,
@@ -42,7 +43,12 @@ fn inspect(paths: &[PathBuf], stamps: &[(u64, SystemTime)]) -> Result<Vec<PathBu
 }
 
 impl Reviewed {
-    pub(super) fn new(app: &App, items: &[BrowserItem], stamps: Vec<(u64, SystemTime)>) -> Result<Self, &'static str> {
+    pub(super) fn new(
+        app: &App,
+        items: &[BrowserItem],
+        stamps: Vec<(u64, SystemTime)>,
+        start: f64,
+    ) -> Result<Self, &'static str> {
         if app.pending_drop.is_some() {
             return Err("Wait for the current import to finish.");
         }
@@ -53,7 +59,11 @@ impl Reviewed {
             .collect::<Option<Vec<_>>>()
             .ok_or("Review the selected audio files.")?;
         let resolved = inspect(&paths, &stamps)?;
+        if !start.is_finite() || start < 0. {
+            return Err("Choose a valid beat");
+        }
         let take = Self {
+            start,
             identity: session.studio_identity(),
             source: session.source().map(Path::to_owned),
             paths,
@@ -135,7 +145,7 @@ impl Reviewed {
             session.provide_audio(path, std::sync::Arc::clone(data));
         }
         let count = decoded.len();
-        let params = json!({"paths":self.paths,"start":0.0,"separate":true,"warp":"off","requireAll":true});
+        let params = json!({"paths":self.paths,"start":self.start,"separate":true,"warp":"off","requireAll":true});
         let Some(result) = app.run_drop(vec![("clip.addFiles", params)]) else {
             if let Status::Error(message) = &app.status {
                 app.engineer.studio.notice = message.clone();
@@ -212,13 +222,27 @@ mod tests {
 
         // Synchronize on the actual decoder, without sleeps or timing-dependent polling.
         fn decode(&mut self) {
-            self.app.import_pressure_take(&self.items, self.stamps.clone());
+            self.decode_at(0.);
+        }
+        fn decode_at(&mut self, start: f64) {
+            self.app.import_pressure_at(&self.items, self.stamps.clone(), start);
             let pending = self.app.pending_drop.as_mut().unwrap();
             let decoded = pending.decoded.recv().unwrap();
             let (send, rx) = std::sync::mpsc::channel();
             send.send(decoded).unwrap();
             pending.decoded = rx;
         }
+    }
+
+    #[test]
+    fn stem_group_respects_the_requested_beat() {
+        let mut f = Fixture::new(2);
+        f.decode_at(12.5);
+        f.app.poll_drop(&egui::Context::default());
+        let clips: Vec<_> =
+            f.app.session().unwrap().project().arrangement.lanes.iter().flat_map(|l| &l.clips).collect();
+        assert_eq!(clips.len(), 2);
+        assert!(clips.iter().all(|c| c.start == 12.5 && !c.audio.warped));
     }
 
     #[test]

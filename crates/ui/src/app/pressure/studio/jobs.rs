@@ -21,6 +21,7 @@ pub(super) struct Jobs {
     browse: Option<Worker>,
     result: Value,
     library_update: Option<Value>,
+    reveal: Option<&'static str>,
     error: Option<String>,
 }
 
@@ -320,6 +321,9 @@ impl Studio {
             "jobs":self.jobs.history,"result":self.jobs.result,"error":self.jobs.error,"project":self.destination.map(|d|d.0)})
     }
 
+    pub(in crate::app) fn requested_source(&mut self) -> Option<&'static str> {
+        self.jobs.reveal.take()
+    }
     pub(in crate::app) fn take_library_update(&mut self) -> Option<Value> {
         self.jobs.library_update.take()
     }
@@ -392,6 +396,9 @@ impl Studio {
                     }
                 } else if op != "generation_status" {
                     return Err("Unexpected job ID".into());
+                }
+                if op == "generation_submit" && v["state"] == "complete" && v["path"].is_string() {
+                    self.jobs.reveal = Some(if v["provider"] == "lyria" { "lyria" } else { "takes" });
                 }
                 self.status = v["message"].as_str().unwrap_or("Job updated").into();
                 self.confirmed = false;
