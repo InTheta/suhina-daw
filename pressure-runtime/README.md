@@ -186,7 +186,7 @@ one draft. Changing the prompt, provider or destination invalidates approval.
    To prepare an existing unlocked Suno file, use provider `suno` and audio_id
    instead of a prompt. Review job.id, model, destination and credit_impact.
 3. Send `studio.generationConfirm` with the exact id and review plus accept_cost.
-   Use false for unlocked audio. True requires explicit user approval for this
+   Use false for unlocked audio or an explicitly authorized upload. True requires explicit user approval for this
    specific paid prompt. Confirmation alone sends nothing to a provider.
 4. Call `studio.generationSubmit` once with id. Poll status with empty params.
    A submitted Suno song request returns audio_ids. Prepare an unlocked result
@@ -221,7 +221,7 @@ attached editor and require the same local approvals as other Studio commands.
    studio.waveform and studio.cue. Stop with studio.stop. Use studio.import
    with the current review and optional start in beats to add the group once.
 4. For a Suno audio ID use `studio.browser.action` with id and action
-   create, cover, extend, split, download, wav or mp3. These open preparation
+   create, cover, extend, mashup, mashup_second, video, split, download, wav or mp3. These open preparation
    only. No provider charge is approved by a menu or browser selection.
 5. Populate Create with `studio.editDraft`. Save via `studio.saveDraft` or
    `studio.savePreset` with empty params to use the current editor. Restore via
@@ -252,13 +252,41 @@ and other controls are fractions from 0 to 1. Check account features,
 available tools, models and current costs before approval. Max mode can
 increase the cost. Use the workspace ID to choose a destination.
 
-Dedicated jobs take top-level `operation` and `audio_id` plus `suno`.
+Remix and stem jobs take top-level `operation` and `audio_id` plus `suno`.
 For `extend` set `continue_at` to at least 0.4 seconds. For `cover` include
 lyrics or a voice for vocals. For `split` use only `{"mode":"two"}` or
 `{"mode":"twelve"}`. A submitted split receipt retains both IDs. An audio ID
 alone without settings prepares an unlocked download. Optional `format`
 selects exactly `wav` or `mp3`. A credit requirement stops the download.
 No worker request confirms an unlock.
+
+### Suno media and writing
+
+Start with `studio.editDraft` or `studio.generationDraft` using provider
+`suno`. The second command validates locally. Read `studio.generationStatus`
+with empty params until pending clears. Check error and job before acting.
+
+| Operation | Inputs |
+| --- | --- |
+| mashup | Set top-level `audio_id` and a different `suno.additional_audio_id`. In the Suno browser use **Mash up with…** followed by **Use as second song**. |
+| upload | Choose a local take or provide an absolute WAV or MP3 `upload_path` and `suno: {}`. Review checks the audio and binds the file bytes to the approval. Submit sends the file to Suno. Local drafts and presets exclude uploads. |
+| speech | Use `suno.script` for verbatim speech with optional style, or `suno.prompt` to generate the script. Set `backing_music` inside `suno` as needed. |
+| sounds | Use `suno.description` with optional loop, key and tempo. |
+| video | Use `suno.prompt` with optional song_id, song_start_s, aspect, model, resolution, speed, duration_s and lip_sync inside `suno`. |
+
+For video, use `studio.generationLibrary` with action `video_models` to browse
+models. After local review, `studio.generationQuote` with the draft id sends
+the video request to Suno for pricing. Read the **new** review token and
+`video_credits` before confirmation. A price change blocks rendering.
+To refresh a submitted media job use `studio.generationStatus` with id and
+`refresh: true`, then poll with empty params. Inspect ready_audio_ids or the
+video asset and Suno link when available. Refresh never starts another job.
+
+In Custom, **Writing assistant** sends only a brief and field choice to
+OpenRouter. This is a separate paid text request. With explicit approval,
+call `studio.generationWrite` with field `lyrics` or `style`, brief and
+`accept_cost: true`. Review `result.text` before inserting it with
+`studio.editDraft`. This leaves song submission as a separate decision.
 
 Use `studio.editDraft`, `studio.saveDraft`, `studio.loadDraft`,
 `studio.savePreset` and `studio.loadPreset` in the editor. Local saves live in

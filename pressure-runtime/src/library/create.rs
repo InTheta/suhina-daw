@@ -18,6 +18,50 @@ fn valid(op: &str, key: &str, value: &V) -> bool {
         return key == "mode" && matches!(value.as_str(), Some("two" | "twelve"));
     }
     let text = || value.as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 16000);
+    match op {
+        "sounds" => {
+            return match key {
+                "description" | "title" => text(),
+                "loop" => value.is_boolean(),
+                "tempo" => value.as_f64().is_some_and(|n| (1.0..=300.0).contains(&n)),
+                "key" => value.as_str().is_some_and(|s| {
+                    matches!(
+                        s.strip_suffix('m').unwrap_or(s),
+                        "C" | "C#" | "D" | "D#" | "E" | "F" | "F#" | "G" | "G#" | "A" | "A#" | "B"
+                    )
+                }),
+                _ => false,
+            };
+        }
+        "mashup" if key == "additional_audio_id" => return uid(value).is_ok(),
+        "mashup" if matches!(key, "voice_id" | "instrumental") => return false,
+        "upload" => return key == "title" && text(),
+        "speech" => {
+            return match key {
+                "script" | "prompt" | "style" | "title" | "negative_style" => text(),
+                "backing_music" | "duration_strict" | "duration_guidance" => value.is_boolean(),
+                "duration" => value.as_f64().is_some_and(|n| (15.0..=360.0).contains(&n)),
+                "voice_id" => provider_id(value).is_some(),
+                "workspace_id" => uid(value).is_ok(),
+                "vocal_gender" => matches!(value.as_str(), Some("male" | "female")),
+                _ => false,
+            };
+        }
+        "video" => {
+            return match key {
+                "prompt" => text(),
+                "model" | "resolution" => text() && value.as_str().is_some_and(|s| s.len() <= 128),
+                "song_id" => uid(value).is_ok(),
+                "song_start_s" => value.as_f64().is_some_and(|n| n >= 0.0),
+                "duration_s" => value.as_f64().is_some_and(|n| n > 0.0),
+                "aspect" => matches!(value.as_str(), Some("21:9" | "16:9" | "4:3" | "1:1" | "3:4" | "9:16")),
+                "speed" => matches!(value.as_str(), Some("turbo" | "standard")),
+                "lip_sync" => value.is_boolean(),
+                _ => false,
+            };
+        }
+        _ => {}
+    }
     match key {
         "lyrics" | "style" | "title" | "model" | "negative_style" => text(),
         "custom_model_id" | "voice_id" | "workspace_id" => uid(value).is_ok(),
@@ -38,12 +82,23 @@ fn valid(op: &str, key: &str, value: &V) -> bool {
     }
 }
 
+pub(super) fn provider_id(value: &V) -> Option<&str> {
+    value.as_str().filter(|s| {
+        (1..=255).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
 fn operation(v: &V) -> R<&str> {
     match v.get("operation") {
         None => Ok("create"),
         Some(value) => value
             .as_str()
-            .filter(|op| matches!(*op, "create" | "extend" | "cover" | "split"))
+            .filter(|op| {
+                matches!(
+                    *op,
+                    "create" | "extend" | "cover" | "split" | "sounds" | "mashup" | "upload" | "speech" | "video"
+                )
+            })
             .ok_or_else(|| "Unknown operation".into()),
     }
 }
@@ -60,7 +115,8 @@ fn settings(v: &V, ready: bool) -> R<V> {
         }
         out["mode"] = mode.clone();
     }
-    if op == "create" && v.get("audio_id").is_some() {
+    let source = matches!(op, "extend" | "cover" | "split" | "mashup");
+    if !source && v.get("audio_id").is_some() {
         return Err("Unexpected source audio.".into());
     }
     if v["provider"] == "lyria" && op == "create" && v.get("suno").is_none() {
@@ -84,11 +140,44 @@ fn settings(v: &V, ready: bool) -> R<V> {
     if args.get("model").is_some() && args.get("custom_model_id").is_some() {
         return Err("Choose one model.".into());
     }
-    if op != "create" && (ready || v.get("audio_id").is_some()) {
+    if source && (ready || v.get("audio_id").is_some()) {
         out["audio_id"] = json!(uid(&v["audio_id"]).map_err(|_| "Select a source song.")?);
     }
     if ready {
         match op {
+            "sounds" if !options.contains_key("description") => return Err("Describe a sound.".into()),
+            "mashup"
+                if uid(&args["additional_audio_id"]).ok() == uid(&out["audio_id"]).ok()
+                    || !options.contains_key("additional_audio_id") =>
+            {
+                return Err("Select two different songs.".into());
+            }
+            "speech" => {
+                let has = |k: &str| options.contains_key(k);
+                if has("script") == has("prompt") {
+                    return Err("Enter either a script or a speech prompt.".into());
+                }
+                if has("prompt") && (has("style") || has("negative_style")) {
+                    return Err("Delivery style requires a script.".into());
+                }
+                let limit = if args["backing_music"] == true { 2887 } else { 2947 };
+                if args["prompt"].as_str().is_some_and(|p| p.chars().count() > limit) {
+                    return Err(format!("Speech prompt exceeds {limit} characters.").into());
+                }
+                if !has("duration") && (has("duration_guidance") || has("duration_strict")) {
+                    return Err("Enter a duration for speech timing controls.".into());
+                }
+            }
+            "video" => {
+                if !options.contains_key("prompt") {
+                    return Err("Enter a video prompt.".into());
+                }
+                if !options.contains_key("song_id")
+                    && (options.contains_key("song_start_s") || options.contains_key("lip_sync"))
+                {
+                    return Err("Select a Suno song for timing or lip sync.".into());
+                }
+            }
             "extend" if args.get("continue_at").is_none() => return Err("Enter a continuation point.".into()),
             "split" if args.get("mode").is_none() => return Err("Select two or twelve stems.".into()),
             "create" => {
@@ -117,6 +206,11 @@ fn settings(v: &V, ready: bool) -> R<V> {
 pub(super) fn payload(v: &V, id: &str) -> R<(&'static str, V)> {
     let mut saved = settings(v, true)?;
     let tool = match operation(v)? {
+        "sounds" => "sounds-create",
+        "mashup" => "audio-mashups-create",
+        "upload" => "audio-upload-create",
+        "video" => "video-create",
+        "speech" => "speech-create",
         "split" => "audio-stems-create",
         "cover" => "audio-covers-create",
         "extend" => "audio-extensions-create",
@@ -132,12 +226,15 @@ pub(super) fn payload(v: &V, id: &str) -> R<(&'static str, V)> {
     if let Some(n) = args["controls"]["variety"].as_f64() {
         args["controls"]["variety"] = json!(n as u8);
     }
-    args["idempotency_key"] = json!(id);
+    if tool != "audio-upload-create" {
+        args["idempotency_key"] = json!(id);
+    }
     Ok((tool, args))
 }
 
 pub(super) fn validate(v: &V) -> V {
     match settings(v, true) {
+        Ok(_) if v["operation"] == "upload" => jobs::review_upload(v),
         Ok(_) => json!({"ok":true,"message":"Ready for review."}),
         Err(e) => json!({"ok":false,"message":e.to_string()}),
     }
@@ -145,13 +242,29 @@ pub(super) fn validate(v: &V) -> V {
 
 fn document(v: &V, preset: bool) -> R<V> {
     let mut doc = settings(v, false)?;
+    if doc["operation"] == "upload" {
+        return Err("Choose an upload from the native file picker.".into());
+    }
     if preset {
         if let Some(map) = doc.as_object_mut() {
             map.remove("prompt");
             map.remove("audio_id");
         }
         if let Some(map) = doc.get_mut("suno").and_then(V::as_object_mut) {
-            for key in ["title", "description", "lyrics", "reference_audio_ids", "midi_upload_id", "continue_at"] {
+            for key in [
+                "title",
+                "description",
+                "lyrics",
+                "script",
+                "prompt",
+                "additional_audio_id",
+                "song_id",
+                "song_start_s",
+                "lip_sync",
+                "reference_audio_ids",
+                "midi_upload_id",
+                "continue_at",
+            ] {
                 map.remove(key);
             }
         }

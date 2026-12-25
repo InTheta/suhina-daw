@@ -17,6 +17,7 @@ fn stage(job: &Value) -> &str {
         Some("confirmed") => "Confirmed",
         Some("running") => "Running",
         Some("submitted") => "Submitted",
+        Some("ready") => "Ready",
         Some("unknown") => "Outcome unknown",
         Some("failed") => "Failed",
         Some("cancelled") => "Cancelled",
@@ -48,8 +49,9 @@ impl Studio {
             let busy = self.jobs.busy();
             let state = self.jobs.current.as_ref().and_then(|v| v["state"].as_str());
             let locked = busy || matches!(state, Some("running" | "unknown"));
-            let preparing = self.jobs.current.as_ref().is_some_and(|j| j["audio_id"].is_string())
-                && matches!(state, Some("draft" | "confirmed" | "running"));
+            let preparing =
+                self.jobs.current.as_ref().is_some_and(|j| j["audio_id"].is_string() && !j["suno"].is_object())
+                    && matches!(state, Some("draft" | "confirmed" | "running"));
             if !preparing {
                 ui.add_enabled_ui(!locked && self.pending.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -65,6 +67,7 @@ impl Studio {
                     let before = self.reviewed_request();
                     if self.jobs.suno {
                         self.suno_settings(ui);
+                        self.writing_panel(ui);
                     } else {
                         ui.small("OpenRouter · Text to music");
                         let edit = text_input(
@@ -96,7 +99,9 @@ impl Studio {
                             ("Save preset", "studio.savePreset"),
                             ("Load preset", "studio.loadPreset"),
                         ] {
-                            if command == "studio.savePreset" && !self.jobs.suno {
+                            if (command == "studio.savePreset" && !self.jobs.suno)
+                                || (matches!(command, "studio.savePreset" | "studio.saveDraft") && self.uploading())
+                            {
                                 continue;
                             }
                             if action(ui, label, None) {
@@ -179,8 +184,17 @@ impl Studio {
         if let Some(model) = job["model"].as_str() {
             ui.small(model);
         }
+        if let Some(seconds) = job["duration_s"].as_f64() {
+            ui.small(format!("{seconds} s · quoted duration"));
+        }
         if let Some(audio) = job["audio_id"].as_str() {
             ui.label(format!("Source · {audio}"));
+        }
+        if let Some(path) = job["upload_path"].as_str() {
+            ui.label(format!("File · {path}"));
+            if let Some(bytes) = job["upload_bytes"].as_u64() {
+                ui.small(format!("{bytes} bytes"));
+            }
         }
         if let Some(format) = job["format"].as_str() {
             ui.small(format!("Format · {format}"));
@@ -222,7 +236,16 @@ impl Studio {
         }
         match state {
             "draft" => {
-                if paid {
+                if job["operation"] == "video" && !job["video_credits"].is_number() {
+                    if action(
+                        ui,
+                        "Request video quote",
+                        approval.or((!same_request).then_some("Review a fresh draft first")),
+                    ) {
+                        self.confirmed = false;
+                        self.job_action(ui, "studio.generationQuote", json!({"id":id}));
+                    }
+                } else if paid {
                     let accept = check_box(ui, "Accept one paid request", self.confirmed);
                     show_focus(ui, &accept);
                     if accept.clicked() {
@@ -230,6 +253,8 @@ impl Studio {
                     }
                 }
                 let reason = approval
+                    .or((job["operation"] == "video" && !job["video_credits"].is_number())
+                        .then_some("Request the video price first"))
                     .or((!same_request || !job["review"].is_string()).then_some("Review a fresh draft first"))
                     .or((paid && !self.confirmed).then_some("Accept the cost for this request first"));
                 if action(ui, "Confirm draft", reason) {
@@ -242,14 +267,23 @@ impl Studio {
                 }
             }
             "confirmed" => {
-                ui.small(if paid {
+                let upload = job["operation"] == "upload";
+                ui.small(if upload {
+                    "This sends the reviewed audio file to Suno."
+                } else if paid {
                     "Submitting sends the prompt and may use credits."
                 } else {
                     "Prepare this unlocked file for preview."
                 });
                 if action(
                     ui,
-                    if paid { "Submit paid request" } else { "Prepare audio" },
+                    if upload {
+                        "Send file to Suno"
+                    } else if paid {
+                        "Submit paid request"
+                    } else {
+                        "Prepare audio"
+                    },
                     approval.or((!same_request).then_some("Review the new prompt first")),
                 ) {
                     self.job_action(ui, "studio.generationSubmit", json!({"id":id}));
@@ -265,8 +299,21 @@ impl Studio {
                     self.job_action(ui, "studio.generationPreview", json!({"id":id}));
                 }
             }
-            "submitted" => {
-                if job["group_id"].is_string() && job["audio_id"].is_string() {
+            "submitted" | "ready" => {
+                if let Some(video) = job["video_id"].as_str() {
+                    ui.label(format!("Video · {video}"));
+                    if let Some(asset) = job["asset_id"].as_str() {
+                        ui.label(format!("Asset · {asset}"));
+                    }
+                    if let Some(url) = job["suno_url"].as_str() {
+                        ui.label(url);
+                        if action(ui, "Copy video link", None) {
+                            ui.ctx().copy_text(url.to_owned());
+                        }
+                    } else {
+                        ui.small("Check status for the finished video.");
+                    }
+                } else if job["group_id"].is_string() && job["audio_id"].is_string() {
                     if action(ui, "Find split stems", wait) {
                         self.jobs.reveal = Some("suno");
                         self.job_action(
@@ -281,6 +328,16 @@ impl Studio {
                 for audio in job["audio_ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     ui.push_id(audio, |ui| {
                         ui.label(audio);
+                        ui.horizontal_wrapped(|ui| {
+                            if action(ui, "Copy ID", None) {
+                                ui.ctx().copy_text(audio.to_owned());
+                            }
+                            if action(ui, "Use as reference", wait)
+                                && let Err(message) = self.create_from_browser(audio, "", "create")
+                            {
+                                self.status = message;
+                            }
+                        });
                         if action(ui, "Prepare draft", wait) {
                             self.confirmed = false;
                             self.job_action(ui, "studio.generationDraft", json!({"provider":"suno","audio_id":audio}));
@@ -294,7 +351,7 @@ impl Studio {
                     self.jobs.history.retain(|entry| entry["id"] != id);
                     let mut receipt = job.clone();
                     if let Some(record) = receipt.as_object_mut() {
-                        for field in ["prompt", "suno", "review", "path"] {
+                        for field in ["prompt", "suno", "review", "path", "upload_path", "upload_sha256"] {
                             record.remove(field);
                         }
                     }
@@ -321,111 +378,16 @@ impl Studio {
                 self.job_action(ui, "studio.generationCancel", json!({"id":id}));
             }
             if !matches!(state, "draft" | "confirmed") && action(ui, "Check status", wait) {
-                self.job_action(ui, "studio.generationStatus", json!({"id":id}));
+                let mut params = json!({"id":id});
+                if state == "submitted" {
+                    params["refresh"] = json!(true);
+                }
+                self.job_action(ui, "studio.generationStatus", params);
             }
         });
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use egui_kittest::{
-        Harness,
-        kittest::{NodeT, Queryable},
-    };
-
-    fn panel(job: Value) -> Harness<'static, Studio> {
-        let mut s = Studio { prompt: "Quiet piano".into(), ..Studio::default() };
-        s.jobs.current = Some(job);
-        Harness::builder()
-            .allow_missing_glyphs()
-            .with_size(egui::vec2(246., 730.))
-            .build_ui_state(|ui, studio: &mut Studio| studio.job_panel(ui), s)
-    }
-
-    #[test]
-    fn composing_skips_request_snapshots_but_edits_still_invalidate_review() {
-        let mut studio = Studio::default();
-        assert!(studio.reviewed_request().is_none());
-        for state in ["complete", "running", "unknown", "cancelled"] {
-            studio.jobs.current = Some(json!({"state":state}));
-            assert!(studio.reviewed_request().is_none());
-        }
-        for state in ["draft", "confirmed"] {
-            let mut h = panel(json!({"id":"job","state":state,"provider":"lyria","prompt":"Quiet piano"}));
-            h.run();
-            assert!(h.state().reviewed_request().is_some());
-            h.get_by_label("Music prompt").click();
-            h.get_by_label("Music prompt").type_text("x");
-            h.run();
-            assert!(h.state().jobs.current.is_none());
-        }
-        studio.jobs.current = None;
-        studio.confirmed = true;
-        assert!(studio.reviewed_request().is_some());
-    }
-
-    #[test]
-    fn narrow_create_panel_uses_native_controls_and_stages_without_a_worker() {
-        let mut h = panel(Value::Null);
-        assert!(matches!(h.state().page, Page::Agents));
-        h.state_mut().jobs.current = None;
-        h.state_mut().set_destination(Some((1, 1)), "Project");
-        h.state_mut().create_from_browser("song-1", "Same title", "create").unwrap();
-        h.run();
-        for label in ["Simple", "Custom", "Workspaces", "Save draft", "Save preset", "Review draft"] {
-            assert!(h.get_by_label(label).rect().right() <= 246., "{label}");
-        }
-        h.get_by_label("Custom").click();
-        h.run();
-        assert_eq!(h.state().editor_request()["mode"], "custom");
-        assert!(h.state().editor_request()["suno"].get("reference_audio_ids").is_none());
-        h.get_by_label("Simple").click();
-        h.run();
-        assert_eq!(h.state().editor_request()["suno"]["reference_audio_ids"], json!(["song-1"]));
-        assert!(!h.state().jobs.busy());
-    }
-    #[test]
-    fn accepting_cost_unlocks_only_confirmation() {
-        let mut h = panel(json!({"id":"test","state":"draft","prompt":"Quiet piano","provider":"lyria",
-            "review":"ab1234","paid":true,"credit_impact":"Paid request","destination":"Local takes"}));
-        h.run();
-        assert!(h.get_by_label("Confirm draft").accesskit_node().is_disabled());
-        h.get_by_label("Accept one paid request").click();
-        h.run();
-        assert!(!h.get_by_label("Confirm draft").accesskit_node().is_disabled());
-        assert!(h.query_by_label("Submit paid request").is_none());
-        assert!(h.get_by_label("Load latest MCP draft").rect().right() <= 246.);
-        assert!(!h.state().jobs.busy());
-    }
-
-    #[test]
-    fn uncertain_requests_never_offer_resubmission() {
-        let mut h = panel(json!({"id":"test","state":"unknown","provider":"suno","paid":true}));
-        h.run();
-        h.get_by_label("Check status");
-        assert!(h.query_by_label("Review draft").is_none());
-        assert!(h.query_by_label("Submit paid request").is_none());
-        h.state_mut().jobs.history.push(json!({"id":"test","state":"running"}));
-        h.get_by_label("Leave in history").click();
-        h.run();
-        assert!(h.state().jobs.current.is_none());
-        assert!(h.state().prompt.is_empty());
-        assert!(!h.state().confirmed);
-        assert_eq!(h.state().jobs.history.len(), 1);
-        assert_eq!(h.state().jobs.history[0]["state"], "unknown");
-        assert!(!h.state().jobs.busy());
-    }
-
-    #[test]
-    fn preparation_shows_the_source_without_paid_consent() {
-        let mut h = panel(
-            json!({"id":"test","state":"draft","provider":"suno","paid":false,"audio_id":"song-1","review":"ab1234"}),
-        );
-        h.run();
-        h.get_by_label("Source · song-1");
-        assert!(h.query_by_label("Accept one paid request").is_none());
-        assert!(!h.get_by_label("Confirm draft").accesskit_node().is_disabled());
-    }
-}
+#[path = "panel_tests.rs"]
+mod tests;

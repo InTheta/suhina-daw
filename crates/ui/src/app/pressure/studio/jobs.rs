@@ -5,6 +5,9 @@
 use super::*;
 mod editor;
 mod panel;
+#[cfg(test)]
+mod suno_qa;
+mod writing;
 
 type Worker = (String, Receiver<Result<Value, String>>);
 #[derive(Default)]
@@ -13,9 +16,12 @@ pub(super) struct Jobs {
     history: Vec<Value>,
     suno: bool,
     editor: editor::Editor,
+    writing: writing::Writing,
     validating: Option<Value>,
+    quoting: Option<Value>,
     library_request: Option<Value>,
     account: Value,
+    video_models: Value,
     picker: Value,
     request: Option<Worker>,
     browse: Option<Worker>,
@@ -44,7 +50,7 @@ fn visible_job(mut v: Value) -> Value {
 fn with_op(p: &Value, op: &str) -> Result<Value, String> {
     let mut request = json!({"op":op});
     for (key, value) in p.as_object().ok_or("Expected editor settings")? {
-        if !matches!(key.as_str(), "provider" | "prompt" | "suno" | "operation" | "mode" | "audio_id") {
+        if !matches!(key.as_str(), "provider" | "prompt" | "suno" | "operation" | "mode" | "audio_id" | "upload_path") {
             return Err("Unexpected draft field".into());
         }
         request[key] = value.clone();
@@ -76,6 +82,10 @@ impl Jobs {
 }
 
 impl Studio {
+    pub(in crate::app::pressure) fn preview_create(&mut self) {
+        let _=self.edit_draft(&json!({"provider":"suno","mode":"simple","suno":{"description":"Night train by the coast, muted drums and warm electric piano","controls":{"weirdness":0.45,"style_influence":0.65}}}),false);
+    }
+
     pub(super) fn invalidate_job(&mut self) {
         self.confirmed = false;
         if self.jobs.current.as_ref().is_some_and(|j| matches!(j["state"].as_str(), Some("draft" | "confirmed"))) {
@@ -94,7 +104,15 @@ impl Studio {
         let prompt = p["prompt"].as_str().map(str::trim);
         let audio = p["audio_id"].as_str();
         let structured = p["suno"].is_object();
+        let upload = p["operation"] == "upload";
         let (model, cost) = match (provider, prompt, audio) {
+            ("suno", None, _) if upload => {
+                ("Audio upload", "Send this file to Suno only if you have permission to upload it. No song generation.")
+            }
+            ("suno", None, _) if p["operation"] == "video" => (
+                p["suno"]["model"].as_str().unwrap_or("Suno Video"),
+                "Request a quote to send the prompt to Suno without starting a render.",
+            ),
             ("suno", None, _) if structured => (
                 p["suno"]["model"].as_str().unwrap_or("Suno default"),
                 "One paid Suno request. Check current credit costs before confirming.",
@@ -119,7 +137,7 @@ impl Studio {
         self.confirmed = false;
 
         self.jobs.current = Some(json!({"id":id,"review":review,"provider":provider,"model":model,
-            "destination":self.destination_name,"target":self.destination,"state":"draft","paid":prompt.is_some() || structured,
+            "destination":self.destination_name,"target":self.destination,"state":"draft","paid":!upload && (prompt.is_some() || structured),"upload_path":p["upload_path"],
             "format":p["format"],"operation":p["operation"],"suno":p["suno"],"mode":p["mode"],
             "credit_impact":cost,"prompt":prompt,"audio_id":audio,"message":"Review the request before confirming."}));
         self.jobs.error = None;
@@ -165,6 +183,9 @@ impl Studio {
                 return Err(reason.into());
             }
             if command == "studio.generationConfirm" {
+                if j["operation"] == "video" && !j["video_credits"].is_number() {
+                    return Err("Request the video price first".into());
+                }
                 if state != "draft" || j["review"] != p["review"] || p["accept_cost"] != j["paid"] {
                     return Err("Review the current draft and its credit impact".into());
                 }
@@ -176,7 +197,17 @@ impl Studio {
                 }
                 let mut request =
                     json!({"op":"generation_submit","id":j["id"],"provider":j["provider"],"confirmed":true});
-                for key in ["prompt", "audio_id", "format", "suno", "operation", "mode"] {
+                for key in [
+                    "prompt",
+                    "audio_id",
+                    "format",
+                    "suno",
+                    "operation",
+                    "mode",
+                    "upload_path",
+                    "upload_sha256",
+                    "video_credits",
+                ] {
                     if !j[key].is_null() {
                         request[key] = j[key].clone();
                     }
@@ -214,7 +245,27 @@ impl Studio {
             return Err("Wait for the pending generation operation".into());
         }
         match command {
+            "studio.generationWrite" => self.request_writing(p)?,
+            "studio.generationQuote" => {
+                let j = self.match_job(p)?;
+                if j["operation"] != "video" || j["state"] != "draft" || !self.matches_editor(&j) {
+                    return Err("Review a video draft first".into());
+                }
+                let mut request = with_op(&self.editor_request(), "generation_quote")?;
+                request["id"] = j["id"].clone();
+                self.jobs.send(request)?;
+                self.jobs.quoting = Some(j["id"].clone());
+                self.status = "Checking Suno video price…".into();
+            }
             "studio.generationDraft" => {
+                if self
+                    .jobs
+                    .current
+                    .as_ref()
+                    .is_some_and(|j| matches!(j["state"].as_str(), Some("running" | "unknown")))
+                {
+                    return Err("Check the previous job before starting another".into());
+                }
                 if p.get("suno").is_some() {
                     self.edit_draft(p, false)?;
                     if let Some(reason) = self.unsupported() {
@@ -232,6 +283,9 @@ impl Studio {
             "studio.saveDraft" | "studio.savePreset" => {
                 let request =
                     if p.as_object().is_some_and(|o| o.is_empty()) { self.editor_request() } else { p.clone() };
+                if request.get("upload_path").is_some() {
+                    return Err("Upload paths cannot be saved".into());
+                }
                 let op = if command == "studio.saveDraft" { "studio_save_draft" } else { "studio_save_preset" };
                 self.jobs.send(with_op(&request, op)?)?;
             }
@@ -248,12 +302,12 @@ impl Studio {
             }
             "studio.generationStatus" => {
                 if let Some(id) = p.get("id") {
-                    if self
-                        .jobs
-                        .current
-                        .as_ref()
-                        .is_some_and(|j| &j["id"] == id && j["state"] != "unknown" && j["state"] != "running")
-                    {
+                    if self.jobs.current.as_ref().is_some_and(|j| {
+                        &j["id"] == id
+                            && j["state"] != "unknown"
+                            && j["state"] != "running"
+                            && !(p["refresh"] == true && j["state"] == "submitted")
+                    }) {
                         // Local drafts and terminal results need no worker round trip.
                     } else if self.jobs.busy() {
                         self.match_job(p)?;
@@ -266,7 +320,11 @@ impl Studio {
                         {
                             return Err("Cancel the current draft before loading history".into());
                         }
-                        self.jobs.send(json!({"op":"generation_status","id":id}))?;
+                        let mut request = json!({"op":"generation_status","id":id});
+                        if p["refresh"] == true {
+                            request["refresh"] = json!(true);
+                        }
+                        self.jobs.send(request)?;
                     }
                 }
             }
@@ -281,6 +339,7 @@ impl Studio {
             "studio.generationLibrary" => {
                 let op = match p["action"].as_str() {
                     Some("status") => "suno_status",
+                    Some("video_models") => "suno_video_models",
                     Some("costs") => "suno_costs",
                     Some("search" | "workspaces" | "voices" | "models") => "suno_library",
                     Some("stems") => "suno_stems",
@@ -363,7 +422,7 @@ impl Studio {
             raw["request"] = json!(listing);
             self.jobs.library_update = Some(raw);
         }
-        if v["ok"] != true && !v["state"].is_string() {
+        if v["ok"] != true && (!v["state"].is_string() || matches!(op, "generation_validate" | "generation_quote")) {
             if op == "generation_validate" {
                 self.jobs.validating = None;
             }
@@ -375,7 +434,41 @@ impl Studio {
                 if draft != self.editor_request() {
                     return Err("Settings changed. Review again.".into());
                 }
+                let upload = draft["operation"] == "upload";
+                if upload
+                    && !v["upload_sha256"]
+                        .as_str()
+                        .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+                {
+                    return Err("Missing upload fingerprint".into());
+                }
                 self.draft_job(&draft)?;
+                if upload && let Some(j) = self.jobs.current.as_mut() {
+                    for key in ["upload_sha256", "upload_bytes", "duration_seconds"] {
+                        j[key] = v[key].clone();
+                    }
+                }
+            }
+            "studio_writing" => self.finish_writing(&v)?,
+            "generation_quote" => {
+                let id = self.jobs.quoting.take().ok_or("No pending quote")?;
+                let mut j = self.match_job(&json!({"id":id}))?;
+                if j["state"] != "draft"
+                    || j["operation"] != "video"
+                    || !self.matches_editor(&j)
+                    || !v["credits"].as_f64().is_some_and(|c| c >= 0.)
+                {
+                    return Err("Video draft changed or price unavailable".into());
+                }
+                j["video_credits"] = v["credits"].clone();
+                if v["model_label"].is_string() {
+                    j["model"] = v["model_label"].clone();
+                }
+                j["duration_s"] = v["duration_s"].clone();
+                j["review"] = json!(fresh(false)?);
+                j["credit_impact"] = json!(format!("{} Suno Visuals credits for this render.", v["credits"]));
+                self.status = "Price ready. Review before rendering.".into();
+                self.jobs.current = Some(j);
             }
             "generation_list" => {
                 self.jobs.history =
@@ -440,6 +533,9 @@ impl Studio {
                     self.invalidate_job();
                     self.jobs.suno = false;
                     self.receive(&v);
+                }
+                if op == "suno_video_models" {
+                    self.jobs.video_models = v["models"].clone();
                 }
                 if op == "suno_status" {
                     self.jobs.account = v.clone();

@@ -14,3 +14,4 @@ ureq = {version = "3",default-features=false, features=["json","native-tls-no-de
 keyring = {version="3", features=["windows-native"]}
 rpassword = "7"
 symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "mp3"] } # MPL-2.0
+sha2 = "0.10" # MIT OR Apache-2.0, bind approval to the selected audio bytes

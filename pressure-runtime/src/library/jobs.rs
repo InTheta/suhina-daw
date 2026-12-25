@@ -4,7 +4,10 @@
 //! The short journal lock serializes cancellation against final publication.
 use super::*;
 use validation::Staged;
+mod refresh;
+mod upload;
 mod validation;
+pub(super) use upload::review_upload;
 pub(super) use validation::validate;
 
 pub(super) enum ResultData {
@@ -12,6 +15,7 @@ pub(super) enum ResultData {
     Audio(PathBuf, Vec<u8>),
     Submitted(Vec<String>),
     Split(String),
+    Video(String),
     Failed(&'static str),
 }
 
@@ -42,13 +46,53 @@ pub(super) fn request(v: &V) -> R<bool> {
         prompt(v)?;
     } else {
         create::payload(v, "validation")?;
+        if v["operation"] == "upload"
+            && (!v["upload_path"].is_string()
+                || !v["upload_sha256"]
+                    .as_str()
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())))
+        {
+            return Err("Review the selected file first.".into());
+        }
     }
-    Ok(true)
+    if v["operation"] == "video" && !v["video_credits"].as_f64().is_some_and(|n| n >= 0.0) {
+        return Err("Review video pricing first.".into());
+    }
+    if v["operation"] == "upload" && v["accept_cost"] == true {
+        return Err("Uploads require file approval only.".into());
+    }
+    Ok(v["operation"] != "upload")
+}
+
+pub(super) fn quote(v: &V, call: impl FnOnce(&str, V) -> R<V>) -> R<V> {
+    if v["operation"] != "video" {
+        return Err("Video quote required".into());
+    }
+    let (tool, mut args) = create::payload(v, &Uuid::new_v4().to_string())?;
+    args["dry_run"] = json!(true);
+    let data = call(tool, args)?;
+    if data["dry_run"] != true || !data["credits"].as_f64().is_some_and(|n| n >= 0.0) {
+        return Err("Missing video price".into());
+    }
+    let item = &data["items"][0];
+    Ok(json!({"ok":true,"credits":data["credits"],"model_label":item["model_label"].as_str().map(clean),
+        "duration_s":item["duration_s"].as_f64()}))
+}
+
+fn video(v: &V, args: V, mut call: impl FnMut(&str, V) -> R<V>) -> R<ResultData> {
+    let Ok(price) = quote(v, &mut call) else {
+        return Ok(ResultData::Failed("Could not verify the video price. No video started."));
+    };
+    if price["credits"].as_f64() != v["video_credits"].as_f64() {
+        return Ok(ResultData::Failed("Video price changed. Review the new quote before creating."));
+    }
+    let data = call("video-create", args)?;
+    Ok(ResultData::Video(create::provider_id(&data["id"]).ok_or("Missing video ID")?.into()))
 }
 
 fn created(data: &V) -> R<ResultData> {
     let mut ids = vec![];
-    for key in ["audio_ids", "clips", "songs", "items"] {
+    for key in ["audio_ids", "clip_ids", "clips", "songs", "items"] {
         for item in data[key].as_array().into_iter().flatten().take(24) {
             if let Ok(id) = uid(item.get("audio_id").or_else(|| item.get("id")).unwrap_or(item))
                 && !ids.contains(&id)
@@ -69,6 +113,12 @@ fn provide(root: &Path, id: &str, v: &V) -> R<ResultData> {
             return download(&uid(&v["audio_id"])?, v["format"].as_str());
         }
         let (tool, args) = create::payload(v, id)?;
+        if tool == "audio-upload-create" {
+            return upload::send(v, args, fetch, upload::put);
+        }
+        if tool == "video-create" {
+            return video(v, args, fetch);
+        }
         let data = fetch(tool, args)?;
         if tool == "audio-stems-create" {
             return Ok(ResultData::Split(uid(data.get("group_id").unwrap_or(&data["id"]))?));
@@ -168,7 +218,7 @@ impl Journal {
             (_, true) => v["suno"]["model"].as_str().unwrap_or("Suno default"),
             _ => "Suno unlocked audio",
         });
-        for key in ["audio_id", "operation", "format"] {
+        for key in ["audio_id", "operation", "format", "video_credits"] {
             if !v[key].is_null() {
                 job[key] = v[key].clone();
             }
@@ -184,6 +234,11 @@ impl Journal {
                 job["audio_ids"] = json!(ids);
                 None
             }
+            Ok(ResultData::Video(id)) => {
+                set(&mut job, "submitted", "Video submitted. Check its progress before opening.");
+                job["video_id"] = json!(id);
+                None
+            }
             Ok(ResultData::Split(group)) => {
                 set(&mut job, "submitted", "Suno accepted the split. Retrieve the group when ready.");
                 job["group_id"] = json!(group);
@@ -196,7 +251,7 @@ impl Journal {
                 set(&mut job, "failed", reason);
                 None
             }
-            Err(_) if paid => {
+            Err(_) if paid || v["operation"] == "upload" => {
                 set(&mut job, "unknown", "No verified response. Check provider history before any new request.");
                 None
             }
@@ -210,7 +265,7 @@ impl Journal {
         if current["state"] != "running" {
             if current["state"] == "cancelled" && job["state"] == "submitted" {
                 let mut receipt = current;
-                for key in ["audio_ids", "group_id"] {
+                for key in ["audio_ids", "group_id", "video_id"] {
                     if !job[key].is_null() {
                         receipt[key] = job[key].clone();
                     }
@@ -267,6 +322,7 @@ pub(super) fn dispatch(root: &Path, v: &V) -> R<V> {
     let journal = Journal { dir, id: uid(&v["id"])? };
     match v["op"].as_str() {
         Some("generation_submit") => journal.submit(v, || provide(root, &journal.id, v)),
+        Some("generation_status") if v["refresh"] == true => refresh::poll(&journal, fetch),
         Some("generation_status") => journal.status(false),
         Some("generation_cancel") => journal.status(true),
         _ => Err("Invalid operation".into()),
@@ -274,16 +330,19 @@ pub(super) fn dispatch(root: &Path, v: &V) -> R<V> {
 }
 
 #[cfg(test)]
+mod media_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn journal(root: &Path) -> Journal {
+    pub(super) fn journal(root: &Path) -> Journal {
         Journal { dir: root.to_owned(), id: Uuid::new_v4().to_string() }
     }
     fn paid() -> V {
         json!({"provider":"lyria","prompt":"test prompt","confirmed":true})
     }
-    fn wav() -> Vec<u8> {
+    pub(super) fn wav() -> Vec<u8> {
         let mut bytes = io::Cursor::new(Vec::new());
         let spec = hound::WavSpec {
             channels: 1,

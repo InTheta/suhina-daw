@@ -38,6 +38,8 @@ impl App {
             ("Create from Suno source", "create"),
             ("Extend in Suno", "extend"),
             ("Cover in Suno", "cover"),
+            ("Mash up in Suno…", "mashup"),
+            ("Create Suno video…", "video"),
             ("Split Suno stems", "split"),
         ] {
             if menu::entry(ui, label, None, true).clicked() {

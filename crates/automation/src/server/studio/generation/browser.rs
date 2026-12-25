@@ -23,21 +23,25 @@ fn draft() -> Value {
         "title":text(500),"lyrics":text(16000),"description":text(4000),"style":text(4000),
         "negative_style":text(4000),"model":text(128),"instrumental":flag,"max_mode":flag,
         "duration":{"type":"number","minimum":15,"maximum":360},"duration_guidance":flag,"duration_strict":flag,
-        "workspace_id":id,"voice_id":id,"custom_model_id":id,"midi_upload_id":id,
+        "additional_audio_id":id,"script":text(16000),"prompt":text(16000),"backing_music":flag,
+        "song_id":id,"song_start_s":{"type":"number","minimum":0},"duration_s":{"type":"number","minimum":0},
+        "aspect":choice(&["21:9","16:9","4:3","1:1","3:4","9:16"]),"speed":choice(&["turbo","standard"]),
+        "resolution":text(128),"lip_sync":flag,"loop":flag,"tempo":{"type":"integer","minimum":1,"maximum":300},"key":text(3),
+        "workspace_id":id,"voice_id":text(128),"custom_model_id":id,"midi_upload_id":id,
         "reference_audio_ids":{"type":"array","maxItems":10,"items":id},
         "vocal_gender":choice(&["male","female"]),"controls":controls,
         "continue_at":{"type":"number","minimum":0.4},"mode":choice(&["two","twelve"])
     }));
     json!({"provider":choice(&["suno","lyria"]),"prompt":text(4000),"suno":settings,
         "mode":choice(&["simple","custom"]),"audio_id":id,"format":choice(&["mp3","wav"]),
-        "operation":choice(&["cover","extend","split"])})
+        "upload_path":text(4096),"operation":choice(&["cover","extend","split","mashup","speech","sounds","video","upload"])})
 }
 fn locations() -> Value {
     choice(&["songs", "liked", "playlists", "albums", "workspaces", "playlist", "album", "workspace"])
 }
 pub(super) fn library() -> Value {
     let id = json!({"type":"string","format":"uuid","pattern":super::UUID_PATTERN});
-    json!({"action":choice(&["status","costs","search","stems","analysis","draft","voices","models","workspaces"]),
+    json!({"action":choice(&["status","costs","video_models","search","stems","analysis","draft","voices","models","workspaces"]),
         "source":choice(&["songs","liked","playlists","albums","workspaces","playlist","album","workspace","voices","models"]),
         "audio_id":id,"group_id":id,"collection":choice(&["own","loved","shared"]),"folder_id":id,"cursor":text(8192),"query":text(200),
         "limit":{"type":"integer","minimum":1,"maximum":50},"liked":{"type":"boolean"},"downloaded":{"type":"boolean"},
@@ -59,7 +63,7 @@ fn specification(id: &str) -> Option<(&'static str, Value, Value)> {
             "Open a Suno song in Create for review. No submission.",
             json!({
             "id":{"type":"string","format":"uuid","pattern":super::UUID_PATTERN},"title":text(500),
-            "action":choice(&["create","cover","extend","split","download","mp3","wav"])}),
+            "action":choice(&["create","cover","extend","split","video","mashup","mashup_second","download","mp3","wav"])}),
             json!(["id", "action"]),
         ),
         "studio.editDraft" => (
@@ -157,11 +161,20 @@ pub(super) fn valid(id: &str, p: &Value) -> bool {
             return false;
         }
         if p["suno"].is_object() {
-            return !map.contains_key("format") && map.contains_key("audio_id") == map.contains_key("operation");
+            let operation = p["operation"].as_str();
+            let upload = operation == Some("upload");
+            return !map.contains_key("format")
+                && map.contains_key("audio_id") == matches!(operation, Some("cover" | "extend" | "split" | "mashup"))
+                && map.contains_key("upload_path") == upload
+                && (!upload
+                    || (matches!(id, "studio.editDraft" | "studio.generationDraft")
+                        && p["upload_path"].as_str().is_some_and(|s| !s.trim().is_empty())))
+                && (operation == Some("mashup")) == p["suno"].get("additional_audio_id").is_some();
         }
         return id == "studio.generationDraft"
             && map.contains_key("audio_id")
             && !map.contains_key("mode")
+            && !map.contains_key("upload_path")
             && !map.contains_key("operation");
     }
     let Some((_, props, required)) = specification(id) else { return false };

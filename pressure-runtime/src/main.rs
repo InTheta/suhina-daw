@@ -7,6 +7,7 @@ mod benchmark;
 mod library;
 mod recover;
 mod rpc;
+mod writing;
 use serde_json::{Value as V, json};
 use std::{
     env, fs,
@@ -173,6 +174,7 @@ fn dispatch(v: &V) -> R<V> {
         "connection_probe" => recover::probe(v),
         "control" => agents::ask(v, true),
         "master_advice" => agents::master::ask(v),
+        "studio_writing" => writing::draft(v),
         "" | "review" => agents::ask(v, false),
         _ => library::dispatch(v),
     }
@@ -213,6 +215,7 @@ fn main() -> R<()> {
                     return json!({"ok":false,"status":"failed","actions":"","receipts":[],"message":"Control interrupted. Inspect the project before repeating any edits.","request_id":v["request_id"],"project":v["project"],"provider":v["provider"]});
                 }
                 let msg = match v["op"].as_str() {
+                    Some("studio_writing") => "No complete writing draft. Check OpenRouter access and usage before making another request.",
                     Some("master_advice") => "No verified mastering proposal. Check the measured context, agent login and native parameter ranges.",
                     Some("studio_lyria") if key().is_err() => "Set your OpenRouter key before generating.",
                     Some("studio_lyria") => "No verified audio. Check OpenRouter usage before retrying.",
