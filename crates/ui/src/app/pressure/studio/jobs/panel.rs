@@ -337,6 +337,26 @@ mod tests {
     }
 
     #[test]
+    fn narrow_create_panel_uses_native_controls_and_stages_without_a_worker() {
+        let mut h = panel(Value::Null);
+        assert!(matches!(h.state().page, Page::Agents));
+        h.state_mut().jobs.current = None;
+        h.state_mut().set_destination(Some((1, 1)), "Project");
+        h.state_mut().create_from_browser("song-1", "Same title", "create").unwrap();
+        h.run();
+        for label in ["Simple", "Custom", "Workspaces", "Save draft", "Save preset", "Review draft"] {
+            assert!(h.get_by_label(label).rect().right() <= 246., "{label}");
+        }
+        h.get_by_label("Custom").click();
+        h.run();
+        assert_eq!(h.state().editor_request()["mode"], "custom");
+        assert!(h.state().editor_request()["suno"].get("reference_audio_ids").is_none());
+        h.get_by_label("Simple").click();
+        h.run();
+        assert_eq!(h.state().editor_request()["suno"]["reference_audio_ids"], json!(["song-1"]));
+        assert!(!h.state().jobs.busy());
+    }
+    #[test]
     fn accepting_cost_unlocks_only_confirmation() {
         let mut h = panel(json!({"id":"test","state":"draft","prompt":"Quiet piano","provider":"lyria",
             "review":"ab1234","paid":true,"credit_impact":"Paid request","destination":"Local takes"}));

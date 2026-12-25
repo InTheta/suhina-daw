@@ -102,10 +102,10 @@ impl Action {
 
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
 pub(super) enum Page {
-    #[default]
     Stems,
     Suno,
     Create,
+    #[default]
     Agents,
     Master,
 }
