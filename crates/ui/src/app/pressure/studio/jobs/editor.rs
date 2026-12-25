@@ -3,6 +3,8 @@
 //! Editor state shared by the detail panel, Browser actions and attached clients.
 use super::*;
 
+mod influence;
+mod media;
 mod settings;
 
 #[derive(Default)]
@@ -14,15 +16,58 @@ pub(super) struct Editor {
     source_name: String,
     references: String,
     advanced: bool,
+    saved: BTreeMap<String, Editor>,
+    spoken_prompt: bool,
+    alternate_speech: Value,
+    show_takes: bool,
 }
 
 impl Editor {
+    fn switch(&mut self, operation: &str) {
+        if self.operation == operation {
+            return;
+        }
+        // Park each form locally. No hidden inputs from other operations go to review.
+        let mut saved = std::mem::take(&mut self.saved);
+        let mut next = saved.remove(operation).unwrap_or_else(|| {
+            let mut form = Editor { operation: operation.into(), custom: !operation.is_empty(), ..Editor::default() };
+            if matches!(operation, "cover" | "extend" | "split" | "mashup") {
+                if matches!(self.operation.as_str(), "cover" | "extend" | "split" | "mashup") {
+                    form.source.clone_from(&self.source);
+                    form.source_name.clone_from(&self.source_name);
+                } else if self.operation.is_empty() && !self.custom {
+                    let mut refs = self.references.split(',').map(str::trim).filter(|s| !s.is_empty());
+                    form.source = refs.next().unwrap_or_default().into();
+                    form.source_name.clone_from(&self.source_name);
+                    if operation == "mashup"
+                        && let Some(second) = refs.next()
+                    {
+                        form.settings["additional_audio_id"] = json!(second);
+                    }
+                }
+            }
+            match operation {
+                "extend" => form.settings["continue_at"] = json!(0.4),
+                "split" => form.settings["mode"] = json!("two"),
+                _ => (),
+            }
+            form
+        });
+        saved.insert(self.operation.clone(), std::mem::take(self));
+        next.saved = saved;
+        *self = next;
+    }
+
     fn request(&self) -> Value {
         let mut settings = if self.settings.is_object() { self.settings.clone() } else { json!({}) };
         let mut request = json!({"provider":"suno","mode":if self.custom{"custom"}else{"simple"}});
         if !self.operation.is_empty() {
             request["operation"] = json!(self.operation);
-            request["audio_id"] = json!(self.source);
+            match self.operation.as_str() {
+                "upload" => request["upload_path"] = json!(self.source),
+                "speech" | "video" | "sounds" => (),
+                _ => request["audio_id"] = json!(self.source),
+            }
         } else if let Some(o) = settings.as_object_mut() {
             if self.custom {
                 o.remove("description");
@@ -43,16 +88,22 @@ impl Editor {
 }
 
 impl Studio {
+    pub(super) fn uploading(&self) -> bool {
+        self.jobs.suno && self.jobs.editor.operation == "upload"
+    }
+
     pub(super) fn editor_request(&self) -> Value {
         if self.jobs.suno { self.jobs.editor.request() } else { json!({"provider":"lyria","prompt":self.prompt}) }
     }
     pub(super) fn matches_editor(&self, j: &Value) -> bool {
-        if j["paid"] == false {
+        if j["paid"] == false && !j["suno"].is_object() {
             return true;
         }
         if j["suno"].is_object() {
             let request = self.editor_request();
-            return ["suno", "provider", "audio_id", "operation", "mode"].iter().all(|&key| j[key] == request[key]);
+            return ["suno", "provider", "audio_id", "upload_path", "operation", "mode"]
+                .iter()
+                .all(|&key| j[key] == request[key]);
         }
         let Some(prompt) = j["prompt"].as_str().filter(|s| !s.trim().is_empty()) else { return false };
         if self.jobs.suno {
@@ -81,17 +132,48 @@ impl Studio {
                     json!({"description":p["prompt"].as_str().ok_or("Expected Suno settings")?})
                 };
                 let operation = p["operation"].as_str().filter(|op| *op != "create").unwrap_or_default();
-                if !matches!(operation, "" | "cover" | "extend" | "split") {
+                if !matches!(
+                    operation,
+                    "" | "cover" | "extend" | "split" | "mashup" | "upload" | "speech" | "video" | "sounds"
+                ) {
                     return Err("Unknown Suno operation".into());
                 }
                 if operation.is_empty() && p["audio_id"].is_string() {
                     return Err("Use reference_audio_ids for Create".into());
                 }
-                let mut source = p["audio_id"].as_str().unwrap_or_default().to_owned();
+                if !operation.is_empty() && settings.get("reference_audio_ids").is_some() {
+                    return Err("References are only available in Simple mode".into());
+                }
+                if matches!(operation, "upload" | "speech" | "video" | "sounds") && p["audio_id"].is_string() {
+                    return Err("Unexpected audio ID for this operation".into());
+                }
+                if operation != "upload" && p["upload_path"].is_string() {
+                    return Err("Unexpected upload path".into());
+                }
+                let key = if operation == "upload" { "upload_path" } else { "audio_id" };
+                let mut source = p[key].as_str().unwrap_or_default().to_owned();
                 if preset {
                     if operation == previous.operation {
                         source.clone_from(&previous.source);
-                        for key in ["description", "title", "lyrics", "continue_at", "midi_upload_id"] {
+                        if operation == "speech"
+                            && previous.spoken_prompt
+                            && (settings.get("style").is_some() || settings.get("negative_style").is_some())
+                        {
+                            return Err("Use a script before loading a speech style preset".into());
+                        }
+                        for key in [
+                            "description",
+                            "title",
+                            "lyrics",
+                            "continue_at",
+                            "midi_upload_id",
+                            "script",
+                            "prompt",
+                            "additional_audio_id",
+                            "song_id",
+                            "song_start_s",
+                            "lip_sync",
+                        ] {
                             if let Some(value) = previous.settings.get(key) {
                                 settings[key] = value.clone();
                             }
@@ -135,15 +217,21 @@ impl Studio {
                 } else {
                     String::new()
                 };
-                self.jobs.editor = Editor {
-                    custom,
-                    operation: operation.into(),
-                    source,
-                    settings,
-                    references,
-                    advanced: previous.advanced,
-                    ..Editor::default()
-                };
+                // A review round trip should preserve the other local forms and the
+                // inactive Simple/Custom text. An external replacement starts fresh.
+                if preset || previous.request() != *p {
+                    self.jobs.editor = Editor {
+                        custom,
+                        operation: operation.into(),
+                        source,
+                        spoken_prompt: operation == "speech" && settings["prompt"].is_string(),
+                        settings,
+                        references,
+                        advanced: previous.advanced,
+                        ..Editor::default()
+                    };
+                }
+                self.jobs.picker = Value::Null;
                 self.jobs.suno = true;
             }
             _ => return Err("Choose Suno or Lyria".into()),
@@ -175,7 +263,23 @@ impl Studio {
                 return self.draft_job(&request);
             }
             "create" => request = json!({"provider":"suno","suno":{"reference_audio_ids":[id]}}),
-            "extend" | "cover" | "split" => {
+            "mashup_second" => {
+                request = self.editor_request();
+                if request["operation"] != "mashup" || request["audio_id"].as_str().is_none_or(str::is_empty) {
+                    return Err("Choose Mash up with… on the first song first".into());
+                }
+                if request["audio_id"] == id {
+                    return Err("Choose a different second song".into());
+                }
+                request["suno"]["additional_audio_id"] = json!(id);
+                let first = self.jobs.editor.source_name.clone();
+                self.edit_draft(&request, false)?;
+                self.jobs.editor.source_name = first;
+                self.status = format!("Second song · {}", title.chars().take(160).collect::<String>());
+                return Ok(());
+            }
+            "video" => request = json!({"provider":"suno","operation":"video","suno":{"song_id":id}}),
+            "extend" | "cover" | "split" | "mashup" => {
                 request["operation"] = json!(action);
                 request["suno"] = match action {
                     "split" => json!({"mode":"two"}),
@@ -230,6 +334,29 @@ mod tests {
         assert!(
             s.edit_draft(&json!({"provider":"suno","suno":{"lyrics":"text","description":"mixed"}}), false).is_err()
         );
+    }
+
+    #[test]
+    fn video_presets_keep_the_song_timing_and_review_preserves_other_forms() {
+        let mut s = Studio::default();
+        s.edit_draft(
+            &json!({"provider":"suno","operation":"video",
+            "suno":{"prompt":"Forest","song_id":"first","song_start_s":0,"lip_sync":false}}),
+            false,
+        )
+        .unwrap();
+        s.edit_draft(&json!({"provider":"suno","operation":"video","suno":{"aspect":"1:1"}}), true).unwrap();
+        let video = s.editor_request();
+        assert_eq!(
+            video["suno"],
+            json!({"prompt":"Forest","song_id":"first","song_start_s":0,
+            "lip_sync":false,"aspect":"1:1"})
+        );
+        s.jobs.editor.switch("cover");
+        s.jobs.editor.source = "second".into();
+        s.draft_job(&s.editor_request()).unwrap();
+        s.jobs.editor.switch("video");
+        assert_eq!(s.editor_request(), video);
     }
 
     #[test]

@@ -42,7 +42,10 @@ impl crate::App {
                     {"id":"two","title":"Night Train · percussion variation"},
                     {"id":"three","title":"Night Train · alternate vocal"}
                 ]}));
+                let name = self.projects.active().and_then(|id| self.projects.name(id)).unwrap_or("Untitled");
+                e.studio.set_destination(Some(target), name);
                 e.studio.preview_stems();
+                e.studio.preview_create();
                 self.settings.browser_open = true;
                 self.browser.place = Some(crate::browser::Place::Studio("takes"));
                 self.detail_open = true;

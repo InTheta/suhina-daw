@@ -121,7 +121,7 @@ fn source_tools() -> V {
                 props["prompt"] = json!({"type":"string"});
                 props["suno"] = json!({"type":"object","description":"Suno generation arguments excluding id and idempotency_key. Use description for Simple or lyrics and style for Custom."});
                 props["mode"] = json!({"type":"string","enum":["simple","custom"]});
-                props["operation"] = json!({"type":"string","enum":["create","cover","extend","split"]});
+                props["operation"] = json!({"type":"string","enum":["create","cover","extend","split","speech","video","mashup","sounds"]});
                 props["audio_id"] = json!({"type":"string"});
             }
             _ => {}
@@ -153,6 +153,8 @@ pub fn serve(scope: Option<PathBuf>) -> R<()> {
                 let res =
                     if !a.is_object() || !tools.as_array().is_some_and(|t| t.iter().any(|tool| tool["name"] == name)) {
                         Err("Tool unavailable".into())
+                    } else if a["operation"] == "upload" {
+                        Err("Uploads require the native file picker.".into())
                     } else if let Some(s) = agent.as_mut() {
                         s.call(name, &a)
                     } else {
