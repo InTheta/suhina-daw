@@ -186,6 +186,7 @@ impl Studio {
             self.take_review = None;
             self.stop_cue();
             self.take_import = None;
+            self.insert_beat = 0.;
             for file in self.takes.values_mut().flatten() {
                 if file.item.is_some() {
                     file.selected = false;
@@ -302,7 +303,19 @@ impl Studio {
             |(tab, _)| format!("Tab {tab} · {}", self.destination_name),
         );
         ui.add(egui::Label::new(&target).truncate()).on_hover_text(&target);
-        ui.small("Bar 1 (beat 0) · One track per file · Warp off");
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.small("Start beat");
+            let value = widgets::number_input(
+                ui,
+                None,
+                egui::DragValue::new(&mut self.insert_beat).speed(0.25).range(0.0..=10_000_000.0),
+            );
+            value.labelled_by(label.id).on_hover_text("Beat 0 is the start of the arrangement");
+            if button_if(ui, "Start", self.insert_beat != 0.).on_hover_text("Reset to beat 0").clicked() {
+                self.insert_beat = 0.;
+            }
+        });
+        ui.small("One track per file · Warp off");
         let busy = self.pending.is_some();
         ui.horizontal_wrapped(|ui| {
             for (label, on) in [("All", true), ("None", false)] {

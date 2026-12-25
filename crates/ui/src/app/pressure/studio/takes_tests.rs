@@ -21,6 +21,16 @@ pub(super) fn staged(files: Vec<Value>) -> Studio {
 }
 
 #[test]
+fn insert_position_is_local_to_the_target_project() {
+    let mut s = Studio::default();
+    s.set_destination(Some((1, 1)), "One");
+    s.insert_beat = 16.5;
+    s.set_destination(Some((1, 1)), "One");
+    assert_eq!(s.insert_beat, 16.5);
+    s.set_destination(Some((1, 2)), "Two");
+    assert_eq!(s.insert_beat, 0.);
+}
+#[test]
 fn preview_stems_fit_and_can_be_cleared_without_fetching_files() {
     let mut studio = Studio::default();
     studio.preview_stems();

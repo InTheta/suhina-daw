@@ -6,6 +6,7 @@ use super::*;
 use suhina_session::{ExportData, MasterPlan};
 mod demo;
 mod panel;
+mod summary;
 
 fn token() -> Result<String, String> {
     let mut b = [0; 16];
@@ -195,7 +196,7 @@ impl Assistant {
         json!({"state":if self.phase.is_empty(){"idle"}else{self.phase},"pending":self.pending.is_some(),
             "metrics":self.metrics,"chain":s.master_context(),"review":self.plan.as_ref().map(|_|&self.ticket),
             "proposal":self.plan.as_ref().map(MasterPlan::details),"comment":self.comment,"provider":self.provider,
-            "comparison":self.previous.as_ref().map(|_|deck.state()),"error":self.error})
+            "review_summary":self.review_summary(deck),"comparison":self.previous.as_ref().map(|_|deck.state()),"error":self.error})
     }
 
     pub(in crate::app::pressure) fn command(

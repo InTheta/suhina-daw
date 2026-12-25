@@ -117,7 +117,7 @@ impl Assistant {
             "pending":self.pending.is_some(), "metrics":self.metrics, "error":self.error,
             "proposal":self.plan.as_ref().map(MasterPlan::details),
             "comparison":self.previous.as_ref().map(|_|deck.state()),
-            "fixedEq":EQ
+            "review_summary":self.review_summary(deck),"fixedEq":EQ
         }))
     }
 
@@ -200,6 +200,7 @@ impl Assistant {
                     ui.strong(if deck.side_b { "Selected B · EQ" } else { "Selected A · Original" });
                     ui.label(format!("A  Original {a:+.1} dB    B  EQ {b:+.1} dB"));
                     ui.small("Monitor gain only. Main stays unchanged until you apply the EQ.");
+                    self.summary_panel(ui, deck);
                     ui.small(EQ);
                 }
             }

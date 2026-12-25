@@ -154,7 +154,12 @@ impl Assistant {
                 }
             }
             if self.phase == "ready" {
-                ui.label("A is current. B is proposed. Use Play A/B to compare at matched loudness.");
+                if deck.blind {
+                    ui.small("Reveal the comparison to see the review summary.");
+                } else {
+                    ui.label("A is current. B is proposed. Use Play A/B to compare.");
+                    self.summary_panel(ui, deck);
+                }
             }
             ui.horizontal_wrapped(|ui| {
                 let params = json!({"review":self.ticket});

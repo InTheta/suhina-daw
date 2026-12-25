@@ -46,7 +46,7 @@ impl Action {
 
     pub(super) fn draw(self, ui: &mut Ui, enabled: bool) -> egui::Response {
         let (label, hint) = match self {
-            Self::Add => ("Add to arrangement", "Add to arrangement at bar 1, one new track per file, warp off"),
+            Self::Add => ("Add to arrangement", "Add to arrangement, one new track per file, warp off"),
             Self::Refresh => ("Refresh", "Refresh local takes"),
             Self::Search => ("Search", "Search Suno songs"),
             Self::Link => ("Link file", "Show or hide the local audio file path"),
@@ -115,6 +115,7 @@ pub(in crate::app) struct Studio {
     pub(super) page: Page,
     pub(in crate::app) add: Option<Vec<BrowserItem>>,
     pub(in crate::app) take_import: Option<TakeImport>,
+    pub(in crate::app) insert_beat: f64,
     pub(in crate::app) cue: Option<Option<PathBuf>>,
     pub(in crate::app) cueing: Option<PathBuf>,
     pub(in crate::app) seek_from: f64,
@@ -272,12 +273,23 @@ impl Studio {
         self.hosted(ui, track);
     }
     pub(super) fn builtins(&mut self, ui: &mut Ui, track: u32) {
-        ui.strong("Built in");
-        ui.horizontal_wrapped(|ui| {
-            for (name, id) in
-                [("EQ", "eq"), ("Stereo width", "utility"), ("Multiband", "multiband"), ("Limiter", "limiter")]
-            {
-                if button(ui, name).clicked() {
+        ui.strong("Add a built-in effect");
+        ui.vertical(|ui| {
+            for (name, id, help) in [
+                ("EQ", "eq", "Shape tone by frequency"),
+                ("Stereo width", "utility", "Adjust width and centre the bass"),
+                ("Multiband", "multiband", "Control dynamics by band"),
+                ("Limiter", "limiter", "Catch peaks at the end of the chain"),
+            ] {
+                let add = ui
+                    .horizontal_wrapped(|ui| {
+                        let b = button(ui, name);
+                        show_focus(ui, &b);
+                        ui.small(help);
+                        b.clicked()
+                    })
+                    .inner;
+                if add {
                     self.insert = Some(("device.add", json!({"track":track,"id":id})));
                 }
             }

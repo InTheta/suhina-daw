@@ -71,6 +71,9 @@ fn remix_forms_share_the_reference_but_keep_lyrics_and_media_separate() {
         .unwrap();
     h.run();
     let simple = h.state().editor_request();
+    assert!(h.query_by_label("Mashup").is_none());
+    h.get_by_label("Remix").click();
+    h.run();
     for (name, op) in [
         ("Mashup", "mashup"),
         ("Cover", "cover"),
@@ -99,6 +102,8 @@ fn remix_forms_share_the_reference_but_keep_lyrics_and_media_separate() {
         }
     }
     assert!(h.query_by_label("Save draft").is_none());
+    h.get_by_label("Song").click();
+    h.run();
     h.get_by_label("Simple").click();
     h.run();
     assert_eq!(h.state().editor_request(), simple);
