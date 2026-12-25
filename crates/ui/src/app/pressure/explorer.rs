@@ -55,6 +55,12 @@ impl Remote {
         }
         p
     }
+    // A previous query may finish after a new query or folder was chosen and
+    // hidden. Compare the request even when the source is no longer visible.
+    fn matches(&self, request: &Value) -> bool {
+        self.request(!request["cursor"].is_null()) == *request
+    }
+
     fn receive(&mut self, reply: &Value) {
         let request = &reply["request"];
         let append = !request["cursor"].is_null();
@@ -319,7 +325,10 @@ impl App {
             let wanted = e.awaiting.take();
             let request = &reply["request"];
             if wanted.as_ref() == Some(request) {
-                if e.search_at.is_none() && (shown != Some("suno") || e.remote.query == state.search) {
+                if e.remote.matches(request)
+                    && e.search_at.is_none()
+                    && (shown != Some("suno") || e.remote.query == state.search)
+                {
                     e.remote.receive(&reply);
                 }
             } else if wanted.is_none() && shown == Some("suno") && e.search_at.is_none() {
@@ -349,6 +358,7 @@ impl App {
                 state.scroll = 0.;
                 e.remote.query.clone_from(&state.search);
                 if e.remote.group.is_empty() {
+                    e.remote.message.clear();
                     e.remote.songs.clear();
                 }
                 e.remote.cursor = Value::Null;
@@ -469,6 +479,9 @@ impl App {
                 return Err("Choose a valid Suno location and folder".into());
             }
             let next = p["next"] == true;
+            if next && (p.get("location").is_some() || p.get("query").is_some() || p.get("folder_id").is_some()) {
+                return Err("Request the next page without changing the search".into());
+            }
             if next && (source != Some("suno") || self.engineer.explorer.remote.cursor.is_null()) {
                 return Err("No next page".into());
             }
@@ -633,6 +646,19 @@ mod tests {
         b.select(vec![a, mix.clone()]);
         assert_eq!(b.selected, vec![mix]);
         assert!(!b.studio_group(&b.selected));
+    }
+
+    #[test]
+    fn a_late_reply_belongs_only_to_its_original_search_and_folder() {
+        let mut remote =
+            Remote { location: "album".into(), folder: "a".into(), query: "old".into(), ..Default::default() };
+        let req = remote.request(false);
+        assert!(remote.matches(&req));
+        remote.query = "new".into();
+        assert!(!remote.matches(&req));
+        remote.query = "old".into();
+        remote.folder = "b".into();
+        assert!(!remote.matches(&req));
     }
 
     #[test]
