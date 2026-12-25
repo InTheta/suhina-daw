@@ -17,6 +17,7 @@ impl App {
 
     pub(in crate::app) fn record_studio_work(&mut self, elapsed: Duration) {
         self.latency_dialog();
+        self.poll_calibration();
         let Some(target) = self.studio_target() else { return };
         let running = self.session().and_then(Session::player).is_some_and(|p| p.monitor().running());
         let owner = (target, self.workspace_label(), running);
@@ -66,8 +67,14 @@ impl App {
         if project != Some(target.0) && !(project.is_none() && id == "studio.state") {
             return Err("Read the active project again".into());
         }
-        if matches!(id, "studio.latencyPropose" | "studio.latencyStatus" | "studio.latencyCancel") {
+        if matches!(
+            id,
+            "studio.latencyProfiles" | "studio.latencyPropose" | "studio.latencyStatus" | "studio.latencyCancel"
+        ) {
             return self.latency_command(target, id, params);
+        }
+        if matches!(id, "studio.latencyMeasure" | "studio.latencyMeasurement") {
+            return self.calibration_command(target, id, params);
         }
         if id == "studio.performance" {
             return self.performance(target);
