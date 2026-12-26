@@ -90,7 +90,7 @@ impl Studio {
                     (
                         id.clone(),
                         opaque((self.destination, take, index, &row.path, row.stamp)),
-                        take.name.clone(),
+                        take.label(rows).to_owned(),
                         take.full_mix,
                         row.metadata["source"].as_str().unwrap_or_default().to_owned(),
                         row.name.clone(),
@@ -155,16 +155,17 @@ impl Studio {
             .iter()
             .map(|(t, rows)| {
                 json!({
-                    "take":opaque(t),"name":display(&t.name),"full_mix":t.full_mix,"count":rows.len(),
+                    "take":opaque(t),"name":display(t.label(rows)),"full_mix":t.full_mix,"count":rows.len(),
                     "source":rows.first().and_then(|r|r.metadata["source"].as_str()).map(display),
                     "matches":self.library.matches(t,rows)
                 })
             })
             .collect();
+        let name = self.active.label(self.takes.get(&self.active).map_or(&[], Vec::as_slice));
         let active = self.takes.get_key_value(&self.active).map(|(take, _)| opaque(take));
         Ok(json!({
             "filters":self.library.filters(),"matches":takes.iter().filter(|t|t["matches"]==true).collect::<Vec<_>>(),
-            "takes":takes,"take":active,"name":display(&self.active.name),"files":files,
+            "takes":takes,"take":active,"name":display(name),"files":files,
             "selected":selected,"selected_count":selected.len(),"selection_limit":if self.active.full_mix {1} else {MAX_STEMS},
             "review":self.take_review.as_ref().map(|(id,_)|id),
             "destination":self.destination.map(|(tab,identity)|json!({"project":tab,"identity":identity,"name":display(&self.destination_name),"beat":0,"warp":"off","separate":true})),

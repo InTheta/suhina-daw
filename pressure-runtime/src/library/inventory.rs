@@ -142,14 +142,31 @@ pub(super) fn list(root: &Path) -> V {
     let total = entries.len();
     let mut rows = vec![];
     for item in entries.into_iter().take(2048) {
-        let label = if ambiguous.contains(&item.label.to_lowercase()) {
-            format!("{} / {} / {}", item.label, item.id, item.name)
-        } else {
-            item.label
-        };
+        let duplicate = ambiguous.contains(&item.label.to_lowercase());
+        let label =
+            if duplicate { format!("{} / {} / {}", item.label, item.id, item.name) } else { item.label.clone() };
         let mut row = json!({"take":label,"path":item.path,"name":item.name,"source":item.source,"full_mix":item.full});
         audio::describe(&mut row, item.path.as_deref());
+        // Keep the full take key for selection, even if two compact labels collide.
+        if duplicate && item.full && item.source == "Suno" {
+            let title = item.label.strip_prefix("Full mix / ").unwrap_or(&item.label);
+            let label =
+                browser::take_label(title, &item.id, &row["duration_seconds"], row["duration_estimated"] == true);
+            row["display_name"] = json!(label);
+        }
         rows.push(row);
+    }
+    let mut labels = BTreeSet::new();
+    let mut collisions = BTreeSet::new();
+    for label in rows.iter().filter_map(|r| r["display_name"].as_str()) {
+        if !labels.insert(label.to_owned()) {
+            collisions.insert(label.to_owned());
+        }
+    }
+    for row in &mut rows {
+        if row["display_name"].as_str().is_some_and(|label| collisions.contains(label)) {
+            row["display_name"] = row["take"].clone();
+        }
     }
     json!({"ok":true,"message":format!("{} of {total} local entries",rows.len()),"files":rows})
 }
@@ -203,6 +220,20 @@ mod tests {
         let labels: BTreeSet<_> =
             data["files"].as_array().unwrap().iter().map(|r| r["take"].as_str().unwrap()).collect();
         assert_eq!(labels.len(), 5);
+    }
+
+    #[test]
+    fn duplicate_mixes_have_short_labels_and_fall_back_on_suffix_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        wav(dir.path(), 1, "Twin", 48000);
+        wav(dir.path(), 2, "Twin", 48000);
+        let data = list(dir.path());
+        assert_eq!(data["files"][0]["display_name"], "Twin · 0:00 · #00000001");
+        wav(dir.path(), (1 << 32) + 1, "Twin", 48000);
+        let data = list(dir.path());
+        let rows = data["files"].as_array().unwrap();
+        assert_eq!(rows[0]["display_name"], rows[0]["take"]);
+        assert_ne!(rows[0]["display_name"], rows[2]["display_name"]);
     }
 
     #[test]

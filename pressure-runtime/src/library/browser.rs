@@ -92,6 +92,21 @@ fn known(root: &Path, id: &str) -> Vec<String> {
     ids
 }
 
+// A provider page can arrive in any order. Never infer a take number from its position.
+pub(super) fn take_label(title: &str, id: &str, duration: &V, estimated: bool) -> String {
+    let suffix = id.get(id.len().saturating_sub(8)..).unwrap_or(id);
+    let time = duration
+        .as_f64()
+        .filter(|s| *s > 0. && *s <= 86400.)
+        .map(|s| {
+            let n = s.round() as u32;
+            let mark = if estimated { "≈" } else { "" };
+            format!(" · {mark}{}:{:02}", n / 60, n % 60)
+        })
+        .unwrap_or_default();
+    format!("{title}{time} · #{suffix}")
+}
+
 pub(super) fn list(root: &Path, v: &V, read: impl FnOnce(&str, V) -> R<V>) -> R<V> {
     let (tool, field, args) = route(v)?;
     let q =
@@ -111,6 +126,11 @@ pub(super) fn list(root: &Path, v: &V, read: impl FnOnce(&str, V) -> R<V>) -> R<
             song["path"] = json!(cached(&id));
             song["group_ids"] = json!(known(root, &id));
             song["style"] = json!(clean(style));
+            let duration = [&row["duration_seconds"], &row["duration"], &row["metadata"]["duration"]]
+                .into_iter()
+                .find(|d| d.is_number())
+                .unwrap_or(&V::Null);
+            song["display_name"] = json!(take_label(&clean(title), &id, duration, false));
         }
         songs.push(song);
     }
@@ -156,6 +176,21 @@ pub(super) fn group(root: &Path, source: &str, group: &str, data: &V) -> R<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn song_labels_keep_titles_and_follow_ids_across_pages() {
+        let d = tempfile::tempdir().unwrap();
+        let a = Uuid::from_u128(1).to_string();
+        let b = Uuid::from_u128(2).to_string();
+        let page = list(d.path(), &json!({}), |_, _| {
+            Ok(json!({"items":[{"id":b,"title":"Twin"},{"id":a,"title":"Twin","metadata":{"duration":119.9}}]}))
+        })
+        .unwrap();
+        assert_eq!(page["songs"][0]["display_name"], "Twin · #00000002");
+        assert_eq!(page["songs"][1]["display_name"], "Twin · 2:00 · #00000001");
+        assert_eq!(page["songs"][1]["title"], "Twin");
+        assert_eq!(page["songs"][1]["id"], a);
+    }
+
     #[test]
     fn partial_group_preserves_take_and_missing_count() {
         let root = tempfile::tempdir().unwrap();

@@ -104,6 +104,14 @@ impl Remote {
         view.more = !self.cursor.is_null();
         view.message = self.message.clone();
         let folder = matches!(self.location(), "workspaces" | "playlists" | "albums");
+        // Pages may overlap or contain distinct IDs with the same short suffix.
+        let mut seen = HashSet::new();
+        let mut collisions = HashSet::new();
+        for label in self.songs.iter().filter_map(|s| s["display_name"].as_str()) {
+            if !seen.insert(label) {
+                collisions.insert(label);
+            }
+        }
         for song in &self.songs {
             let Some(id) = song["id"].as_str() else { continue };
             let title = song["title"].as_str().unwrap_or("Untitled");
@@ -120,7 +128,11 @@ impl Remote {
                 _ => "Remote",
             };
             let mut item = ready.unwrap_or_else(|| heading(format!("studio:suno:{id}"), title));
-            item.name = title.into();
+            item.name = match song["display_name"].as_str() {
+                Some(label) if collisions.contains(label) => format!("{title} · {id}"),
+                Some(label) => label.into(),
+                None => title.into(),
+            };
             if folder {
                 view.folders.insert(item.key.clone(), id.into());
             } else {
@@ -662,6 +674,24 @@ mod tests {
         assert_eq!(view.groups["studio:suno:a"], "group");
         assert!(!view.more);
         assert!(view.entries.iter().all(|r| r.item.path().is_none()));
+    }
+
+    #[test]
+    fn remote_labels_disambiguate_suffix_collisions_across_pages() {
+        let mut remote = Remote::default();
+        remote.receive(&json!({"ok":true,"songs":[{"id":"a","title":"Twin","display_name":"Twin · #12345678"}],"next_cursor":"next"}));
+        let mut view = StudioRows::default();
+        remote.render(&mut view);
+        assert_eq!(view.entries[0].item.name, "Twin · #12345678");
+        let page = remote.request(true);
+        remote.receive(
+            &json!({"ok":true,"request":page,"songs":[{"id":"b","title":"Twin","display_name":"Twin · #12345678"}]}),
+        );
+        let mut view = StudioRows::default();
+        remote.render(&mut view);
+        assert_eq!(view.entries[0].item.name, "Twin · a");
+        assert_eq!(view.entries[1].item.name, "Twin · b");
+        assert_eq!(view.songs["studio:suno:b"], "b");
     }
 
     #[test]
