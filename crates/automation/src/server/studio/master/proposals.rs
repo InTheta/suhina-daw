@@ -152,7 +152,7 @@ mod tests {
             extra["path"] = json!("elsewhere.wav");
             assert!(!valid(id, &extra));
         }
-        assert_eq!(editor.1, 9);
+        assert_eq!(editor.1, commands().len());
     }
 
     #[test]
