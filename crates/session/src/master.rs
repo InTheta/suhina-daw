@@ -8,6 +8,10 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use suhina_model::{Device, DeviceKind, Project, TrackId};
 
+mod reviews;
+pub use reviews::MasterReview;
+pub(crate) use reviews::{Record, Reviews};
+
 const NATIVE: [&str; 4] = ["eq", "utility", "multiband", "limiter"];
 
 /// An isolated candidate, tied to the open document and the plug-ins it was prepared against.
@@ -213,9 +217,9 @@ impl Session {
             seen.push(target.id);
             let mut edits = Vec::new();
             for (key, value) in params {
-                let p = entry["params"]
+                let (control, p) = entry["params"]
                     .as_array()
-                    .and_then(|a| a.iter().find(|p| p["id"] == key.as_str()))
+                    .and_then(|a| a.iter().enumerate().find(|(_, p)| p["id"] == key.as_str()))
                     .ok_or_else(|| format!("Unsupported parameter {key}"))?;
                 let after = value.as_f64().filter(|v| v.is_finite()).ok_or("Expected a finite number")?;
                 let before = p["value"].as_f64().ok_or("Parameter value unavailable")?;
@@ -242,7 +246,7 @@ impl Session {
                 draft
                     .execute("device.setParam", &json!({"track":"main","device":index,"param":key,"value":actual}))
                     .map_err(|e| e.to_string())?;
-                edits.push(json!({"id":key,"name":p["name"],"before":before,"after":after,"unit":p["unit"]}));
+                edits.push(json!({"position":control + 1,"id":key,"name":p["name"],"before":before,"after":after,"unit":p["unit"]}));
             }
             if !added && edits.is_empty() {
                 return Err("Main change would have no effect".into());

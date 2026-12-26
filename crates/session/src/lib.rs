@@ -69,7 +69,7 @@ mod live_input;
 mod macros;
 mod mapping;
 mod master;
-pub use master::MasterPlan;
+pub use master::{MasterPlan, MasterReview};
 mod meters;
 mod metronome_sounds;
 mod midi;
@@ -2699,7 +2699,7 @@ impl Session {
         if self.history.undo.len() >= MAX_UNDO {
             self.history.undo.remove(0);
         }
-        self.history.undo.push(history::Step { project: before, disk });
+        self.history.undo.push(history::Step { project: before, disk, review: None });
         self.history.redo.clear();
         self.history.made = self.history.made.wrapping_add(1);
     }
@@ -2710,10 +2710,13 @@ impl Session {
             self.history.undo.push(previous);
             return Err(CommandError::new(error));
         }
-        let history::Step { project: previous_project, disk } = previous;
+        let history::Step { project: previous_project, disk, review } = previous;
         let undone = std::mem::replace(&mut self.project, previous_project);
         self.keep_counter(&undone);
-        self.history.redo.push(history::Step { project: undone, disk });
+        if let Some(entry) = &review {
+            self.history.reviews.append(entry, "undone");
+        }
+        self.history.redo.push(history::Step { project: undone, disk, review });
         self.history.changes = self.history.changes.wrapping_add(1);
         // The step may map or unmap parameters: the moves sent back under the old mappings end.
         self.macro_restored.clear();
@@ -2726,10 +2729,13 @@ impl Session {
             self.history.redo.push(next);
             return Err(CommandError::new(error));
         }
-        let history::Step { project: next_project, disk } = next;
+        let history::Step { project: next_project, disk, review } = next;
         let undone = std::mem::replace(&mut self.project, next_project);
         self.keep_counter(&undone);
-        self.history.undo.push(history::Step { project: undone, disk });
+        if let Some(entry) = &review {
+            self.history.reviews.append(entry, "redone");
+        }
+        self.history.undo.push(history::Step { project: undone, disk, review });
         self.history.changes = self.history.changes.wrapping_add(1);
         self.macro_restored.clear();
         Ok(true)

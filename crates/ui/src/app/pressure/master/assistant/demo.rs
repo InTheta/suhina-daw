@@ -124,6 +124,8 @@ impl Assistant {
     pub(in crate::app::pressure) fn demo_panel(&mut self, ui: &mut Ui, s: &mut Session, deck: &mut Master) -> bool {
         self.poll(s, deck);
         deck.poll();
+        self.history_panel(ui, s, deck);
+        self.validation.show(ui, blocked(s));
         let stopped = !blocked(s);
         let mut next = None;
         let step = if self.demo_undoable(s) {

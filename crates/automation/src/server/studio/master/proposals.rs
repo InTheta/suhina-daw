@@ -12,6 +12,8 @@ const MAX_GOAL: usize = 500;
 
 pub(super) fn commands() -> Vec<Value> {
     let review = json!({"review":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Current proposal review token from studio.masterContext."}});
+    let export =
+        json!({"id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Review ID from studio.masterHistory."}});
     let suggest = json!({
         "provider":{"type":"string","enum":PROVIDERS},
         "goal":{"type":"string","minLength":1,"maxLength":MAX_GOAL,"pattern":"\\S"}
@@ -28,6 +30,10 @@ pub(super) fn commands() -> Vec<Value> {
     }}});
     [
         ("studio.masterContext","Read Main devices, measurements and proposal state. Only review_summary is intended for sharing. It is available during a revealed A/B preview.","read",json!({}),json!([])),
+        ("studio.masterValidate","Start offline meter checks against 12 frozen reference readings. Stop playback first.","change",json!({}),json!([])),
+        ("studio.masterValidation","Read meter check progress, per-fixture differences and limits.","read",json!({}),json!([])),
+        ("studio.masterHistory","List mastering reviews for the active project.","read",json!({}),json!([])),
+        ("studio.masterExport","Save one review as text in Music/Pressure/Reviews without overwriting an existing export.","change",export,json!(["id"])),
         ("studio.masterCapture","Measure the active project for a mastering review. Check studio.masterContext for results.","change",json!({}),json!([])),
         ("studio.masterSuggest","Request a proposed Main chain from the chosen provider. This may use plan credits. Review before applying.","change",suggest,json!(["provider","goal"])),
         ("studio.masterPropose","Stage up to eight Main changes for review. Supply actual parameter values.","change",propose,json!(["changes"])),
@@ -56,7 +62,11 @@ fn change(value: &Value) -> bool {
 pub(super) fn valid(id: &str, p: &Value) -> bool {
     let Some(fields) = p.as_object() else { return false };
     match id {
-        "studio.masterContext" | "studio.masterCapture" => fields.is_empty(),
+        "studio.masterContext"
+        | "studio.masterCapture"
+        | "studio.masterHistory"
+        | "studio.masterValidate"
+        | "studio.masterValidation" => fields.is_empty(),
         "studio.masterSuggest" => {
             fields.len() == 2
                 && p["provider"].as_str().is_some_and(|name| PROVIDERS.contains(&name))
@@ -70,9 +80,10 @@ pub(super) fn valid(id: &str, p: &Value) -> bool {
                     .as_array()
                     .is_some_and(|changes| (1..=MAX_CHANGES).contains(&changes.len()) && changes.iter().all(change))
         }
-        "studio.masterAudition" | "studio.masterAccept" | "studio.masterDiscard" => {
+        "studio.masterExport" | "studio.masterAudition" | "studio.masterAccept" | "studio.masterDiscard" => {
+            let key = if id == "studio.masterExport" { "id" } else { "review" };
             fields.len() == 1
-                && p["review"].as_str().is_some_and(|s| {
+                && p[key].as_str().is_some_and(|s| {
                     s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                 })
         }
@@ -105,13 +116,17 @@ mod tests {
     }
 
     #[test]
-    fn all_seven_commands_require_the_matching_active_tab_and_preserve_values() {
+    fn all_proposal_commands_require_the_matching_active_tab_and_preserve_values() {
         let mut editor = Editor(Projects::new(), 0);
         let active = editor.0.add(Session::new(suhina_session::blank_project()), None).unwrap().0;
         let inventory = super::super::super::commands();
         for (id, params) in [
             ("studio.masterContext", json!({})),
             ("studio.masterCapture", json!({})),
+            ("studio.masterValidate", json!({})),
+            ("studio.masterValidation", json!({})),
+            ("studio.masterHistory", json!({})),
+            ("studio.masterExport", json!({"id":REVIEW})),
             ("studio.masterSuggest", json!({"provider":"Claude Code","goal":"Inspect peaks"})),
             (
                 "studio.masterPropose",
@@ -137,7 +152,33 @@ mod tests {
             extra["path"] = json!("elsewhere.wav");
             assert!(!valid(id, &extra));
         }
-        assert_eq!(editor.1, 7);
+        assert_eq!(editor.1, 9);
+    }
+
+    #[test]
+    fn history_and_export_only_accept_project_review_ids() {
+        let export = "studio.masterExport";
+        let history = "studio.masterHistory";
+        let inventory = commands();
+        let spec = |id: &str| inventory.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(spec(history)["effect"], "read");
+        assert_eq!(spec(export)["effect"], "change");
+        assert_eq!(spec(export)["params"]["required"], json!(["id"]));
+        assert!(!valid(history, &json!({"id": REVIEW})));
+        assert!(!valid(history, &Value::Null));
+        for bad in [
+            json!({}),
+            json!({"id":0}),
+            json!({"review":REVIEW}),
+            json!({"id":REVIEW.to_uppercase()}),
+            json!({"id":"z".repeat(32)}),
+            json!({"id":"a".repeat(31)}),
+            json!({"id":"a".repeat(33)}),
+            json!({"id":"../report"}),
+            json!({"id":REVIEW,"text":"override"}),
+        ] {
+            assert!(!valid(export, &bad), "{bad}");
+        }
     }
 
     #[test]
