@@ -36,6 +36,7 @@ pub(in crate::app) struct Workspace {
     pub(in crate::app) create_height: f32,
     open_create: bool,
     goal: String,
+    level_draft: Option<(u32, String, f64)>,
     access: bool,
     pending_connections: usize,
     clients: usize,
@@ -135,7 +136,14 @@ impl Workspace {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
     }
-    fn draft_level(&mut self, track: u32) {
+    fn draft_current(&self, s: &Session) -> bool {
+        self.level_draft.as_ref().is_none_or(|(id, name, db)| {
+            live_rows::tracks(s.project()).any(|t| t.id.0 == *id && !t.mute && t.name == *name && t.db == *db)
+        })
+    }
+
+    fn draft_level(&mut self, track: u32, name: String, db: f64) {
+        self.level_draft = Some((track, name, db));
         self.goal = format!(
             "Lower track ID {track} by 1 dB relative to its current level. Verify the new level. Leave everything else unchanged."
         );
@@ -147,14 +155,18 @@ impl Workspace {
         ui.small("Write a request or start with a track below. Nothing runs until you approve.");
         if self.goal.trim().is_empty() && self.task.is_none() {
             ui.horizontal_wrapped(|ui| {
-                for track in live_rows::tracks(s.project()).filter(|t| !t.mute && t.db > -149.).take(4) {
+                let mut choices: Vec<_> = live_rows::tracks(s.project()).filter(|t| !t.mute && t.db > -149.).collect();
+                if let Some(index) = choices.iter().position(|t| Some(t.id) == s.selected_track()) {
+                    choices[..=index].rotate_right(1);
+                }
+                for track in choices.into_iter().take(4) {
                     let title: String = track.name.chars().take(21).collect();
                     ui.push_id(track.id.0, |ui| {
                         let b = button(ui, &format!("−1 dB · {title}"))
                             .on_hover_text("Draft a level change for this track");
                         show_focus(ui, &b);
                         if b.clicked() {
-                            self.draft_level(track.id.0);
+                            self.draft_level(track.id.0, track.name, track.db);
                         }
                     });
                 }
@@ -171,6 +183,20 @@ impl Workspace {
         .changed()
         {
             self.consent = false;
+            self.level_draft = None;
+        }
+        let stale = !self.draft_current(s);
+        if let Some((id, track, db)) = &self.level_draft {
+            ui.label(format!("Proposed change: {track} (ID {id})   {db:.2} dB to {:.2} dB", db - 1.));
+            if stale {
+                self.consent = false;
+                ui.label("The track changed. Clear this draft and pick the track again.");
+            }
+            if self.task.is_none() && button(ui, "Clear draft").clicked() {
+                self.level_draft = None;
+                self.goal.clear();
+                self.consent = false;
+            }
         }
         ui.small(format!(
             "{name} receives the request, track and device names, levels and clip timing. Uses your plan or credits."
@@ -187,6 +213,8 @@ impl Workspace {
             Some("Connect the selected provider first")
         } else if id.is_none() || s.comparing_mix() {
             Some("Return to the current project before editing")
+        } else if stale {
+            Some("Review the changed track first")
         } else if self.goal.trim().is_empty() {
             Some("Describe an edit to this project")
         } else if !self.consent {
@@ -416,6 +444,7 @@ impl Engineer {
         }
     }
     pub(in crate::app) fn connection_state(&mut self, enabled: bool, pending: usize, clients: usize) {
+        self.studio.editor_access(enabled, pending);
         let w = &mut self.workspace;
         w.access = enabled;
         w.pending_connections = pending;
@@ -668,7 +697,8 @@ mod tests {
     #[test]
     fn track_shortcuts_only_draft_and_reset_permission() {
         let mut w = Workspace { consent: true, ..Default::default() };
-        w.draft_level(42);
+        w.draft_level(42, "Bass".into(), -4.);
+        assert_eq!(w.level_draft, Some((42, "Bass".into(), -4.)));
         assert!(!w.consent && w.task.is_none());
         assert!(w.goal.contains("ID 42"));
     }

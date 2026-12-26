@@ -152,6 +152,7 @@ impl Workspace {
     pub(super) fn start_task(&mut self, s: &mut Session, tab: u32, provider: &str) -> Result<(), String> {
         let target = (tab, s.studio_identity());
         if self.preview_peak.is_some()
+            || !self.draft_current(s)
             || self.current != Some(target)
             || self.task.is_some()
             || self.probe.is_some()
@@ -271,6 +272,7 @@ impl Engineer {
         let w = &mut self.workspace;
         if w.current != active {
             w.goal.clear();
+            w.level_draft = None;
         }
         if w.current != active || !enabled {
             w.current = active;

@@ -41,7 +41,7 @@ fn locations() -> Value {
 }
 pub(super) fn library() -> Value {
     let id = json!({"type":"string","format":"uuid","pattern":super::UUID_PATTERN});
-    json!({"action":choice(&["status","costs","video_models","search","stems","analysis","draft","voices","models","workspaces"]),
+    json!({"action":choice(&["status","lyria_key","costs","video_models","search","stems","analysis","draft","voices","models","workspaces"]),
         "source":choice(&["songs","liked","playlists","albums","workspaces","playlist","album","workspace","voices","models"]),
         "audio_id":id,"group_id":id,"collection":choice(&["own","loved","shared"]),"folder_id":id,"cursor":text(8192),"query":text(200),
         "limit":{"type":"integer","minimum":1,"maximum":50},"liked":{"type":"boolean"},"downloaded":{"type":"boolean"},

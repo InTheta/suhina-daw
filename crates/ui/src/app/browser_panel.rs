@@ -104,6 +104,7 @@ impl App {
             });
             inside.min.y = tools.bottom();
         }
+        self.placement_panel(ui, area, &mut inside);
         let search_key = self.keymap.label("browser.search").unwrap_or_default();
         let selected_track = self.selected_track();
         let revision = self.revision;

@@ -10,6 +10,14 @@ use symphonia::core::{
 };
 
 pub(in crate::library) fn validate(path: &Path, extension: &str) -> R<f64> {
+    decode(path, extension, None)
+}
+
+// Merge adjacent buckets as the file grows. Memory stays bounded even for
+// compressed sources without a reliable duration in their header.
+pub(super) fn decode(path: &Path, extension: &str, mut overview: Option<&mut Vec<f32>>) -> R<f64> {
+    let mut bucket_size = 32usize;
+    let mut filled = 0usize;
     let file = fs::File::open(path)?;
     let len = file.metadata()?.len();
     if !(45..=400_000_000).contains(&len) {
@@ -45,6 +53,26 @@ pub(in crate::library) fn validate(path: &Path, extension: &str) -> R<f64> {
         decoded.copy_to_vec_interleaved(&mut samples);
         if samples.iter().any(|s| !s.is_finite()) {
             return Err("Invalid sample".into());
+        }
+        if let Some(bins) = overview.as_deref_mut() {
+            let mut remaining = samples.as_slice();
+            while !remaining.is_empty() {
+                if filled == 0 {
+                    if bins.len() == 512 {
+                        for i in 0..256 {
+                            bins[i] = bins[2 * i].max(bins[2 * i + 1]);
+                        }
+                        bins.truncate(256);
+                        bucket_size *= 2;
+                    }
+                    bins.push(0.);
+                }
+                let (chunk, rest) = remaining.split_at((bucket_size - filled).min(remaining.len()));
+                let peak = bins.last_mut().ok_or("Missing waveform bin")?;
+                *peak = chunk.iter().fold(*peak, |max, s| max.max(s.abs()));
+                filled = (filled + chunk.len()) % bucket_size;
+                remaining = rest;
+            }
         }
     }
     let seconds = frames as f64 / f64::from(rate);

@@ -286,6 +286,42 @@ impl App {
         self.settings.browser_open && self.browser.studio_source().is_some()
     }
 
+    pub(in crate::app) fn placement_panel(&mut self, ui: &mut egui::Ui, area: egui::Rect, inside: &mut egui::Rect) {
+        if !self.engineer.studio_enabled
+            || !matches!(self.browser.studio_source(), Some("takes" | "lyria" | "collections"))
+            || self.engineer.studio.has_staged_files()
+            || self.engineer.explorer.target != self.studio_target()
+            || !self.engineer.studio.matches_selection(&self.browser.selected)
+        {
+            return;
+        }
+        let Some(session) = self.projects.active().and_then(|id| self.projects.get(id)) else { return };
+        let mut region = *inside;
+        let height = if region.width() < 270. { 139. } else { 110. };
+        region.max.y = region.min.y + f32::min(height, region.height().max(0.) * 0.4);
+        let mut add = false;
+        let studio = &mut self.engineer.studio;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(region), |ui| {
+            ui.shrink_clip_rect(area.intersect(region));
+            egui::ScrollArea::vertical().id_salt("arrange-stems").show(ui, |ui| {
+                add = studio.place_selection(ui, session, self.pending_drop.is_none());
+            });
+        });
+        inside.min.y = region.bottom();
+        if add {
+            let params = studio
+                .take_command("studio.state", &json!({}))
+                .map(|state| json!({"review":state["review"],"start":studio.insert_beat}));
+            match params.and_then(|params| studio.take_command("studio.import", &params)) {
+                Ok(_) => {
+                    self.browser.select(Vec::new());
+                    self.browser.stop_preview = true;
+                }
+                Err(error) => self.browser.studio.message = error,
+            }
+        }
+    }
+
     pub(in crate::app) fn prepare_explorer(&mut self, ctx: &Context) {
         self.browser.studio.enabled = self.engineer.studio_enabled;
         if !self.engineer.studio_enabled {

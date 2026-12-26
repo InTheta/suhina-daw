@@ -20,7 +20,7 @@ fn token() -> Result<String, String> {
 }
 
 // Notices can include decoder or filesystem errors. Never include those paths in MCP replies.
-fn display(text: &str) -> String {
+pub(super) fn display(text: &str) -> String {
     let clean = text.replace(" / ", " · ");
     if clean.contains(['/', '\\']) { "See Studio for details".into() } else { clean.chars().take(300).collect() }
 }

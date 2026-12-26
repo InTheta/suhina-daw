@@ -16,6 +16,9 @@ fn upload_binds_review_to_bytes_and_keeps_session_private() {
     assert!(request(&v).is_err());
     let review = create::validate(&v);
     assert_eq!(review["ok"], true, "{review}");
+    let peaks = review["waveform"].as_array().unwrap();
+    assert_eq!(peaks.len(), 150);
+    assert!((peaks[0].as_f64().unwrap() - 31. / 32768.).abs() < 1e-7);
     v["upload_sha256"] = review["upload_sha256"].clone();
     let (tool, args) = create::payload(&v, &j.id).unwrap();
     assert_eq!(tool, "audio-upload-create");
@@ -49,6 +52,7 @@ fn upload_binds_review_to_bytes_and_keeps_session_private() {
         })
         .unwrap();
     assert_eq!(calls, 2);
+    assert!(job.get("waveform").is_none());
     assert_eq!(job["audio_ids"], json!([clip]));
     assert_eq!(job["paid"], false);
     assert!(!job.to_string().contains("secret"));

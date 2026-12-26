@@ -4,7 +4,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-fn snapshot(v: &V) -> R<(Vec<u8>, String, f64)> {
+fn snapshot(v: &V, overview: Option<&mut Vec<f32>>) -> R<(Vec<u8>, String, f64)> {
     let path = Path::new(v["upload_path"].as_str().ok_or("Missing file")?);
     if !path.is_absolute() {
         return Err("Invalid file".into());
@@ -37,14 +37,15 @@ fn snapshot(v: &V) -> R<(Vec<u8>, String, f64)> {
     let hash = format!("{:x}", Sha256::digest(&bytes));
     let mut tmp = tempfile::NamedTempFile::new()?;
     tmp.write_all(&bytes)?;
-    let seconds = validate(tmp.path(), &ext)?;
+    let seconds = validation::decode(tmp.path(), &ext, overview)?;
     Ok((bytes, hash, seconds))
 }
 
 pub(in crate::library) fn review_upload(v: &V) -> V {
-    match snapshot(v) {
+    let mut peaks = Vec::new();
+    match snapshot(v, Some(&mut peaks)) {
         Ok((bytes, hash, seconds)) => json!({"ok":true,"upload_sha256":hash,"upload_bytes":bytes.len(),
-            "duration_seconds":seconds,"message":"Audio verified locally. Review before uploading."}),
+            "waveform":peaks,"duration_seconds":seconds,"message":"Audio verified locally. Review before uploading."}),
         Err(_) => json!({"ok":false,"message":"Select a readable local WAV or MP3 up to 400 MB."}),
     }
 }
@@ -64,7 +65,7 @@ pub(super) fn send(
     mut call: impl FnMut(&str, V) -> R<V>,
     transfer: impl FnOnce(&str, &[u8]) -> R<()>,
 ) -> R<ResultData> {
-    let Ok((bytes, hash, _)) = snapshot(v) else {
+    let Ok((bytes, hash, _)) = snapshot(v, None) else {
         return Ok(ResultData::Failed("Audio unavailable or invalid. Choose the file again."));
     };
     if v["upload_sha256"] != hash {

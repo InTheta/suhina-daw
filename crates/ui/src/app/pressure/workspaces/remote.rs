@@ -83,6 +83,7 @@ impl App {
         let ctx = self.frame_ctx.clone().ok_or("Editor is starting")?;
         let name = self.projects.active().and_then(|p| self.projects.name(p)).unwrap_or("Untitled");
         self.engineer.studio.set_destination(Some(target), name);
+        self.engineer.studio.editor_access(self.settings.agents, self.agent_asks.len());
         // A provider can briefly raise a sign-in or approval dialog. Keep read-only
         // polling available without advancing the worker or answering the dialog.
         if id == "studio.generationStatus" && params.get("id").is_none() && self.dialog_holds_actions() {
@@ -190,7 +191,17 @@ impl App {
         if id == "studio.import" && self.pending_drop.is_some() {
             return Err("Wait for the current import to finish.".into());
         }
-        let mut result = if id == "studio.workspace" {
+        let mut placement = None;
+        let resolved;
+        let params = if matches!(id, "studio.placement" | "studio.import") {
+            let (beat, plan) = self.engineer.studio.placement(self.session().ok_or("Project closed")?, params)?;
+            placement = Some(plan);
+            resolved = json!({"start":beat,"review":params["review"]});
+            &resolved
+        } else {
+            params
+        };
+        let mut result = if matches!(id, "studio.workspace" | "studio.placement") {
             self.engineer.studio.take_command("studio.state", &json!({}))?
         } else {
             self.engineer.studio.take_command(id, params)?
@@ -198,7 +209,9 @@ impl App {
         if matches!(id, "studio.take" | "studio.select") {
             self.reflect_studio_selection(&result);
         }
-        if let Some((items, stamps)) = self.engineer.studio.take_import.take() {
+        if id == "studio.import"
+            && let Some((items, stamps)) = self.engineer.studio.take_import.take()
+        {
             self.stop_studio_cue();
             self.import_pressure_at(&items, stamps, params["start"].as_f64().unwrap_or(0.));
             if self.pending_drop.is_none() {
@@ -209,7 +222,8 @@ impl App {
             self.poll_studio_cue(&ctx);
         }
         result["workspace"] = json!(self.workspace_label());
-        if id == "studio.import" && params["start"].is_number() && result["destination"].is_object() {
+        if let Some(plan) = placement {
+            result["placement"] = plan;
             result["destination"]["beat"] = params["start"].clone();
         }
         result["browser_open"] = json!(self.settings.browser_open);
@@ -236,6 +250,20 @@ mod tests {
         let target = app.studio_target().unwrap().0;
         (app, target)
     }
+    #[test]
+    fn studio_placement_is_project_checked_and_does_not_edit() {
+        let (mut app, id) = app();
+        let p = json!({"bar":2,"beat":1.5});
+        let result = app.studio_command(Some(id), "studio.placement", &p).unwrap();
+        assert_eq!(result["placement"]["start"], 4.5);
+        assert_eq!(result["destination"]["beat"], 4.5);
+        assert_eq!(result["placement"]["new_tracks"], json!([]));
+        assert!(app.studio_command(None, "studio.placement", &p).is_err());
+        assert!(app.studio_command(Some(id), "studio.placement", &json!({"bar":2,"beat":5})).is_err());
+        assert!(app.pending_drop.is_none());
+        assert!(!app.session().unwrap().can_undo());
+    }
+
     #[test]
     fn performance_samples_follow_the_current_workspace_without_touching_audio() {
         let (mut app, id) = app();

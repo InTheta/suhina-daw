@@ -89,6 +89,19 @@ fn moving_the_native_slider_changes_only_its_fraction_and_invalidates_review() {
 }
 
 #[test]
+fn named_mashup_review_keeps_ids_in_payload_and_names_out_of_provider_data() {
+    let mut studio = project();
+    studio.create_from_browser(FIRST, "First take", "mashup").unwrap();
+    studio.create_from_browser(SECOND, "Second take", "mashup_second").unwrap();
+    let request = studio.editor_request();
+    assert!(!request.to_string().contains("take"));
+    let job = review(&mut studio, &request);
+    assert_eq!(job["names"], json!({"audio_id":"First take","additional_audio_id":"Second take"}));
+    assert_eq!(job["suno"]["additional_audio_id"], SECOND);
+    assert!(studio.create_from_browser(FIRST, "First take", "mashup_second").is_err());
+}
+
+#[test]
 fn changing_the_second_mashup_parent_discards_the_previous_approval() {
     let mut studio = project();
     let mut request = json!({
