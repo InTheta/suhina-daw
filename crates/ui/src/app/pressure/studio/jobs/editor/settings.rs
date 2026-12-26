@@ -74,6 +74,20 @@ pub(super) fn number(ui: &mut Ui, v: &mut Value, key: &str, label: &str, min: f6
     });
 }
 
+fn named_id(ui: &mut Ui, v: &mut Value, names: &BTreeMap<String, (String, String)>, key: &str, label: &str) {
+    if let Some((id, name)) = names.get(key)
+        && v[key] == id.as_str()
+        && !name.is_empty()
+    {
+        ui.small(format!("{label} · {name}"));
+        egui::CollapsingHeader::new(format!("{label} ID")).show(ui, |ui| {
+            field(ui, v, key, &format!("{label} ID"), 1);
+        });
+    } else {
+        field(ui, v, key, &format!("{label} ID"), 1);
+    }
+}
+
 fn has(account: &Value, key: &str, name: &str) -> bool {
     account[key].as_array().is_some_and(|list| list.iter().any(|s| s == name))
 }
@@ -102,6 +116,7 @@ impl Editor {
                         .clicked()
                     {
                         self.settings[key] = json!(id);
+                        self.names.insert(key.into(), (id.into(), title.chars().take(160).collect()));
                         close = true;
                     }
                 });
@@ -126,15 +141,16 @@ impl Editor {
             ui.small(format!("From · {}", self.source_name));
         }
         if matches!(op, "cover" | "extend" | "split" | "mashup") {
-            ui.small("Source song ID");
-            let response = text_input(
-                ui,
-                egui::TextEdit::singleline(&mut self.source).desired_width(ui.available_width()).char_limit(128),
-            );
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Source ID"));
-            if response.changed() {
-                self.source_name.clear();
-            }
+            egui::CollapsingHeader::new("Source song ID").default_open(self.source_name.is_empty()).show(ui, |ui| {
+                let response = text_input(
+                    ui,
+                    egui::TextEdit::singleline(&mut self.source).desired_width(ui.available_width()).char_limit(128),
+                );
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Source ID"));
+                if response.changed() {
+                    self.source_name.clear();
+                }
+            });
         }
         if op == "speech" {
             self.speech(ui);
@@ -155,7 +171,7 @@ impl Editor {
                 }
             });
             if self.advanced || v["workspace_id"].is_string() {
-                field(ui, v, "workspace_id", "Workspace ID · blank uses the account default", 1);
+                named_id(ui, v, &self.names, "workspace_id", "Workspace");
             }
         }
         if !self.advanced || op == "split" {
@@ -194,7 +210,7 @@ impl Editor {
             if (op == "speech" && source == "models") || (op == "mashup" && source == "voices") {
                 continue;
             }
-            field(ui, v, key, &format!("{label} ID"), 1);
+            named_id(ui, v, &self.names, key, label);
             ui.horizontal_wrapped(|ui| {
                 for collection in ["own", if source == "voices" { "loved" } else { "shared" }] {
                     if action(
@@ -241,7 +257,7 @@ impl Editor {
             }
             "mashup" => {
                 ui.small("Right-click another song in Suno and choose Use as second song.");
-                field(ui, v, "additional_audio_id", "Second song ID", 1);
+                named_id(ui, v, &self.names, "additional_audio_id", "Second song");
             }
             "cover" => {
                 ui.small("Add lyrics or choose a voice for vocals.");
@@ -253,7 +269,8 @@ impl Editor {
         }
         if op.is_empty() && !self.custom {
             field(ui, v, "description", "Description", 3);
-            let refs = egui::CollapsingHeader::new("Reference songs").default_open(!self.references.is_empty());
+            let refs = egui::CollapsingHeader::new("Reference songs")
+                .default_open(!self.references.is_empty() && self.source_name.is_empty());
             refs.show(ui, |ui| {
                 ui.small("Use Create from this in the Suno browser or paste up to 10 IDs.");
                 let reference = text_input(
@@ -329,7 +346,7 @@ impl Studio {
     pub(in crate::app::pressure::studio::jobs) fn suno_settings(&mut self, ui: &mut Ui) {
         let editor = &mut self.jobs.editor;
         let mut changed = false;
-        let mut check = false;
+
         let remix = matches!(editor.operation.as_str(), "cover" | "extend" | "mashup" | "split");
         let group = if remix { "remix" } else { editor.operation.as_str() };
         let mut pick = None;
@@ -396,10 +413,7 @@ impl Studio {
             }
             _ => request = editor.fields(ui, &self.jobs.account).or_else(|| editor.chooser(ui, &self.jobs.picker)),
         });
-        ui.horizontal_wrapped(|ui| check = action(ui, "Check account", None));
-        if check {
-            request = Some(json!({"action":"status"}));
-        }
+
         if let Some(reason) = self.unsupported() {
             ui.colored_label(crate::kit::element::warning_ink(), reason);
         }

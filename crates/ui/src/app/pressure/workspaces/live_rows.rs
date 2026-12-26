@@ -112,6 +112,150 @@ impl<'a> Parameters<'a> {
     }
 }
 
+/// Display the actual EQ slots, including bypassed bands. Horizontal position uses
+/// the device's logarithmic frequency mapping. This is a node editor, not a spectrum.
+fn eq_nodes(ui: &mut Ui, params: &Parameters<'_>, index: usize, studio: &mut studio::Studio) {
+    use crate::kit::{controls::button_named, widgets::number_input};
+    use suhina_device_eq::{BANDS, has_gain, param as eq};
+    let Parameters::Native(_, specs) = params else { return };
+    let key = ui.scope_id().with("selected-band");
+    let mut selected = ui.ctx().data(|d| d.get_temp::<usize>(key)).unwrap_or(0);
+    let bands: Vec<_> =
+        (0..BANDS).filter(|&b| params.get(eq::band(b, eq::IN_USE)).is_some_and(|p| p.value >= 0.5)).collect();
+    let Some(&first) = bands.first() else { return };
+    if !bands.contains(&selected) {
+        selected = first;
+    }
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 100.), egui::Sense::hover());
+    let plot = rect.shrink(11.);
+    if !plot.is_positive() {
+        return;
+    }
+    let painter = ui.painter_at(rect);
+    let grid = ui.visuals().widgets.noninteractive.bg_stroke;
+    painter.rect_filled(rect, 4., ui.visuals().faint_bg_color);
+    painter.hline(plot.x_range(), plot.center().y, grid);
+    if let Some(freq) = specs.get(eq::band(first, eq::FREQUENCY)) {
+        for hz in [100., 1000., 10000.] {
+            let x = egui::lerp(plot.x_range(), freq.to_normalized(hz) as f32);
+            painter.vline(x, plot.y_range(), grid);
+        }
+    }
+    let can_gain = |b| params.get(eq::band(b, eq::TYPE)).is_some_and(|p| has_gain(p.value as usize));
+    for &b in &bands {
+        let Some(f) = params.get(eq::band(b, eq::FREQUENCY)) else { continue };
+        let Some(g) = params.get(eq::band(b, eq::GAIN)) else { continue };
+        let on = params.get(eq::band(b, eq::ON)).is_some_and(|p| p.value >= 0.5);
+        let x = egui::lerp(plot.x_range(), f.normalized as f32);
+        let y = if can_gain(b) { egui::lerp(plot.y_range(), 1. - g.normalized as f32) } else { plot.center().y };
+        let pt = egui::pos2(x, y);
+        let hit = ui.interact(
+            egui::Rect::from_center_size(pt, egui::vec2(20., 20.)),
+            key.with(b),
+            egui::Sense::click_and_drag(),
+        );
+        let number = b + 1;
+        if hit.clicked() || hit.dragged() {
+            selected = b;
+        }
+        let fill = if on { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill };
+        let ink = ui.visuals().strong_text_color();
+        painter.circle_filled(pt, 9., fill);
+        if selected == b || hit.hovered() {
+            painter.circle_stroke(pt, 10., egui::Stroke::new(1.5, ink));
+        }
+        painter.text(
+            pt,
+            egui::Align2::CENTER_CENTER,
+            number.to_string(),
+            crate::kit::theme::ui_font(crate::kit::theme::TEXT_SMALL),
+            ink,
+        );
+        if hit.dragged()
+            && let Some(pointer) = hit.interact_pointer_pos()
+        {
+            let x = ((pointer.x - plot.left()) / plot.width()).clamp(0., 1.);
+            let y = ((plot.bottom() - pointer.y) / plot.height()).clamp(0., 1.);
+            let gesture = key.with("gesture");
+            if hit.drag_started() {
+                let stamp = ui.ctx().cumulative_pass_nr();
+                ui.ctx().data_mut(|d| d.insert_temp(gesture, stamp));
+            }
+            let stamp = ui.ctx().data(|d| d.get_temp::<u64>(gesture)).unwrap_or_default();
+            if let Some(edit) = eq_edit(specs, b, index, f64::from(x), can_gain(b).then_some(f64::from(y)), stamp) {
+                studio.insert = Some(("device.setParams", edit));
+            }
+        }
+        hit.on_hover_text(format!("Band {number} · {:.1} Hz · {}", f.value, if on { "On" } else { "Off" }));
+    }
+    ui.horizontal_wrapped(|ui| {
+        let pos = bands.iter().position(|&b| b == selected).unwrap_or(0);
+        if button_named(ui, "<", "Previous EQ band").clicked() {
+            selected = bands.get(pos.checked_sub(1).unwrap_or(bands.len() - 1)).copied().unwrap_or(first);
+        }
+        ui.small(format!("Band {}", selected + 1));
+        if button_named(ui, ">", "Next EQ band").clicked() {
+            selected = bands.get(pos + 1).copied().unwrap_or(first);
+        }
+        if let Some(on) = params.get(eq::band(selected, eq::ON))
+            && check_box(ui, "On", on.value >= 0.5).clicked()
+        {
+            studio.insert = Some((
+                "device.setParam",
+                json!({"track":"main","device":index,"param":on.id,"normalized":if on.value>=0.5 {0.} else {1.}}),
+            ));
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(key, selected));
+    ui.push_id(selected, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (field, label, speed) in [(eq::FREQUENCY, "Hz", 1.), (eq::GAIN, "dB", 0.1), (eq::Q, "Q", 0.01)] {
+                if field == eq::GAIN && !can_gain(selected) {
+                    continue;
+                }
+                let row = eq::band(selected, field);
+                let (Some(p), Some(spec)) = (params.get(row), specs.get(row)) else { continue };
+                let mut value = p.value;
+                let name = ui.small(label);
+                let edit =
+                    number_input(ui, None, egui::DragValue::new(&mut value).speed(speed).range(spec.min..=spec.max))
+                        .labelled_by(name.id)
+                        .on_hover_text(p.name);
+                if edit.changed() && value.is_finite() {
+                    let mut args =
+                        json!({"track":"main","device":index,"param":p.id,"normalized":spec.to_normalized(value)});
+                    if edit.dragged() {
+                        args["gesture"] = json!(format!("eq-field-{index}-{}", p.id));
+                    }
+                    studio.insert = Some(("device.setParam", args));
+                }
+            }
+        })
+    });
+}
+
+fn eq_edit(
+    specs: &[suhina_device_api::ParamInfo],
+    b: usize,
+    index: usize,
+    x: f64,
+    y: Option<f64>,
+    stamp: u64,
+) -> Option<Value> {
+    use suhina_device_eq::param as eq;
+    let f = specs.get(eq::band(b, eq::FREQUENCY))?;
+    let mut ids = vec![&f.id];
+    let mut values = vec![f.from_normalized(x)];
+    if let Some(y) = y {
+        let gain = specs.get(eq::band(b, eq::GAIN))?;
+        ids.push(&gain.id);
+        values.push(gain.from_normalized(y));
+    }
+    Some(
+        json!({"track":"main","device":index,"ids":ids,"values":values,"gesture":format!("eq-node-{index}-{b}-{stamp}")}),
+    )
+}
+
 pub(super) fn show_parameters(ui: &mut Ui, s: &mut Session, index: usize, studio: &mut studio::Studio) -> usize {
     use crate::kit::controls::{HEIGHT, button_named};
     let Some(device) = s.project().main_channel().and_then(|main| main.devices.get(index)) else {
@@ -130,6 +274,12 @@ pub(super) fn show_parameters(ui: &mut Ui, s: &mut Session, index: usize, studio
         ui.label("Use the device editor in Arrangement for hosted controls.");
         return 0;
     };
+    if let Parameters::Native(d, _) = &params
+        && matches!(&d.kind,DeviceKind::Builtin(id) if id == "eq")
+        && ui.available_height() >= 215.
+    {
+        ui.push_id(identity, |ui| eq_nodes(ui, &params, index, studio));
+    }
     let height = ui.text_style_height(&egui::TextStyle::Body)
         + ui.spacing().item_spacing.y
         + HEIGHT.max(ui.spacing().interact_size.y);
@@ -225,6 +375,27 @@ mod tests {
         assert_eq!(gain(&mut first), changed);
         first.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(gain(&mut first), original);
+    }
+
+    #[test]
+    fn eq_node_drags_use_device_scaling_and_undo_together() {
+        use suhina_device_eq::param as eq;
+        let mut s = eq();
+        let specs = &suhina_device_eq::INFO.params;
+        let before = s.execute("device.read", &json!({"track":"main","device":0})).unwrap();
+        for (x, y) in [(0.3, 0.45), (0.8, 0.75)] {
+            let cmd = eq_edit(specs, 1, 0, x, Some(y), 45).unwrap();
+            s.execute("device.setParams", &cmd).unwrap();
+        }
+        let changed = s.execute("device.read", &json!({"track":"main","device":0})).unwrap();
+        for (field, value) in [(eq::FREQUENCY, 0.8), (eq::GAIN, 0.75)] {
+            let actual = changed["params"][eq::band(1, field)]["normalized"].as_f64().unwrap();
+            assert!((actual - value).abs() < 1e-6);
+        }
+        assert_eq!(eq_edit(specs, 7, 0, 0.5, None, 97).unwrap()["ids"], json!(["a8Frequency"]));
+        s.execute("edit.undo", &json!({})).unwrap();
+        let after = s.execute("device.read", &json!({"track":"main","device":0})).unwrap();
+        assert_eq!(after["params"], before["params"]);
     }
 
     #[test]

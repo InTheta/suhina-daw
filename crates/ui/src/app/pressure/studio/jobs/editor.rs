@@ -14,6 +14,7 @@ pub(super) struct Editor {
     operation: String,
     source: String,
     source_name: String,
+    names: BTreeMap<String, (String, String)>,
     references: String,
     advanced: bool,
     saved: BTreeMap<String, Editor>,
@@ -88,6 +89,29 @@ impl Editor {
 }
 
 impl Studio {
+    pub(super) fn review_names(&self) -> Value {
+        let e = &self.jobs.editor;
+        let mut names = json!({});
+        if self.jobs.suno {
+            if !e.source_name.is_empty() && (!e.operation.is_empty() || !e.custom) {
+                let field = match e.operation.as_str() {
+                    "" => "reference_audio_ids",
+                    "video" => "song_id",
+                    _ => "audio_id",
+                };
+                if field != "song_id" {
+                    names[field] = json!(e.source_name);
+                }
+            }
+            for (key, (id, name)) in &e.names {
+                if e.settings[key.as_str()] == id.as_str() && !name.is_empty() {
+                    names[key.as_str()] = json!(name);
+                }
+            }
+        }
+        names
+    }
+
     pub(super) fn uploading(&self) -> bool {
         self.jobs.suno && self.jobs.editor.operation == "upload"
     }
@@ -271,11 +295,14 @@ impl Studio {
                 if request["audio_id"] == id {
                     return Err("Choose a different second song".into());
                 }
-                request["suno"]["additional_audio_id"] = json!(id);
-                let first = self.jobs.editor.source_name.clone();
-                self.edit_draft(&request, false)?;
-                self.jobs.editor.source_name = first;
-                self.status = format!("Second song · {}", title.chars().take(160).collect::<String>());
+                // Retain parked forms and first-song metadata. A replacement parent
+                // must still invalidate consent before another review.
+                self.invalidate_job();
+                let editor = &mut self.jobs.editor;
+                editor.settings["additional_audio_id"] = json!(id);
+                let name = title.chars().take(160).collect::<String>();
+                self.status = format!("Second song · {name}");
+                editor.names.insert("additional_audio_id".into(), (id.into(), name));
                 return Ok(());
             }
             "video" => request = json!({"provider":"suno","operation":"video","suno":{"song_id":id}}),

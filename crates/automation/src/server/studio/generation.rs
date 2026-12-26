@@ -57,7 +57,7 @@ pub(super) fn commands() -> Vec<Value> {
         ),
         (
             "studio.generationStatus",
-            "Read the current job or a job by ID. Set refresh with an ID to check submitted Suno results.",
+            "Read connections (codes and repair instructions) and the current job or a job by ID. No ID reads cached status only. Set refresh with an ID to check submitted Suno results.",
             "read",
             json!({"id":uuid,"refresh":{"type":"boolean"}}),
             json!([]),
@@ -85,7 +85,7 @@ pub(super) fn commands() -> Vec<Value> {
         ),
         (
             "studio.generationLibrary",
-            "Check Suno status or costs, search songs, inspect existing stems or analysis, or load the latest local draft.",
+            "Use lyria_key to check local OpenRouter key presence only, check Suno status or costs, search songs, inspect existing stems or analysis, or load the latest local draft.",
             "change",
             browser::library(),
             json!(["action"]),
@@ -148,7 +148,7 @@ pub(super) fn valid(id: &str, p: &Value) -> bool {
         }
         "studio.generationList" => map.is_empty(),
         "studio.generationLibrary" => match p["action"].as_str() {
-            Some("status" | "costs" | "video_models" | "draft") => map.len() == 1,
+            Some("status" | "lyria_key" | "costs" | "video_models" | "draft") => map.len() == 1,
             Some("search" | "voices" | "models" | "workspaces") => browser::valid_library(p),
             Some("analysis") => map.len() == 2 && uuid(&p["audio_id"]),
             Some("stems") => map.len() == 3 && uuid(&p["audio_id"]) && uuid(&p["group_id"]),
@@ -264,7 +264,7 @@ mod tests {
         assert!(!valid("studio.generationLibrary", &json!({"action":"draft","query":"submit"})));
         assert!(valid("studio.generationLibrary", &json!({"action":"search","query":"Mélodie"})));
         assert!(valid("studio.generationLibrary", &json!({"action":"analysis","audio_id":ID})));
-        for action in ["status", "costs", "search", "draft"] {
+        for action in ["lyria_key", "status", "costs", "search", "draft"] {
             assert!(valid("studio.generationLibrary", &json!({"action":action})));
         }
         assert!(!valid("studio.generationSubmit", &json!({"id":REVIEW})));

@@ -149,6 +149,9 @@ fn fetch(tool: &str, args: V) -> R<V> {
     if tool == "account-usage" && data.is_object() {
         data["tools"] = json!(server["tools"].as_object().ok_or("Missing tools")?.keys().collect::<Vec<_>>());
     }
+    if tool == "audio-download" && data["status"] == "requires_credit" {
+        return Ok(data);
+    }
     if tool == "audio-download"
         && matches!(
             data["reason"].as_str(),
@@ -165,10 +168,11 @@ fn fetch(tool: &str, args: V) -> R<V> {
         return Ok(data);
     }
     if r["isError"] == true {
-        return Err(if matches!(data["code"].as_str(), Some("unauthorized" | "unauthenticated" | "invalid_token")) {
-            "login"
-        } else {
-            "Suno refused"
+        return Err(match data["code"].as_str().or_else(|| data["reason"].as_str()) {
+            Some("unauthorized" | "unauthenticated" | "invalid_token") => "login",
+            Some("no_permission" | "forbidden" | "permission_denied") => "access_denied",
+            Some("quota_exhausted" | "daily_limit_exceeded" | "rate_limited") => "quota_exhausted",
+            _ => "Suno refused",
         }
         .into());
     }
@@ -190,7 +194,8 @@ fn prepare(id: &str, format: Option<&str>, mut read: impl FnMut(&str, V) -> R<V>
     for fmt in ["wav", "mp3"].into_iter().filter(|f| format.is_none_or(|fmt| *f == fmt)) {
         let data = read("audio-download", json!({"id":id,"format":fmt}))?;
         if data["status"] == "requires_credit" {
-            return Ok(ResultData::Failed(
+            return Ok(ResultData::Blocked(
+                "audio_locked",
                 "One download credit unlocks the song and its stems in Suno. No credit used.",
             ));
         }
@@ -200,11 +205,13 @@ fn prepare(id: &str, format: Option<&str>, mut read: impl FnMut(&str, V) -> R<V>
         match data["reason"].as_str() {
             Some("plan_required" | "format_unsupported") if format.is_none() && fmt == "wav" => continue,
             Some("plan_required" | "format_unsupported") => {
-                return Ok(ResultData::Failed("Format unavailable on this plan."));
+                return Ok(ResultData::Blocked("format_unavailable", "Format unavailable on this plan."));
             }
-            Some("no_permission") => return Ok(ResultData::Failed("This account cannot download the song.")),
+            Some("no_permission") => {
+                return Ok(ResultData::Blocked("access_denied", "This account cannot download the song."));
+            }
             Some("quota_exhausted" | "daily_limit_exceeded" | "rate_limited") => {
-                return Ok(ResultData::Failed("Suno download limit reached."));
+                return Ok(ResultData::Blocked("quota_exhausted", "Suno download limit reached."));
             }
             _ => {}
         }
@@ -297,13 +304,32 @@ pub fn dispatch(v: &V) -> R<V> {
                 c.args(["mcp", "login", "suno"]);
                 run(c, "", 150)?;
             }
-            let data = fetch("account-usage", json!({}))?;
+            let data = match fetch("account-usage", json!({})) {
+                Ok(data) if data["suno_account"].is_object() => data,
+                result => {
+                    let (code, message) = match result.err().map(|e| e.to_string()).as_deref() {
+                        Some("login") => ("sign_in_required", "Sign in to Suno and check the account again."),
+                        Some("Unavailable" | "access_denied") => {
+                            ("access_denied", "Check Suno account permissions in Codex.")
+                        }
+                        Some("quota_exhausted") => ("quota_exhausted", "Check the Suno usage limit before continuing."),
+                        Some("Suno unavailable") => {
+                            ("provider_missing", "Connect Suno in Codex and check the account again.")
+                        }
+                        _ => ("account_unknown", "Could not verify Suno usage. Check the Codex connection."),
+                    };
+                    return Ok(
+                        json!({"ok":false,"code":code,"message":message,"needs_login":code=="sign_in_required"}),
+                    );
+                }
+            };
             let a = &data["suno_account"];
             let stems = data["features"].as_array().is_some_and(|items| items.iter().any(|i| i == "generate.stems"));
             Ok(
                 json!({"ok":true,"message":format!("{} · {} credits · {} downloads",a["plan"]["name"].as_str().unwrap_or("Suno"),a["credits_remaining"],a["download_credits_remaining"]),"stems":stems,"features":data["features"],"tools":data["tools"],"allowed_models":data["allowed_models"],"credits":a["credits_remaining"],"downloads":a["download_credits_remaining"]}),
             )
         }
+        "lyria_key" => Ok(json!({"ok":true,"configured":key().is_ok()})),
         "suno_costs" => Ok(json!({"ok":true,"costs":fetch("audio-costs",json!({}))?})),
         "suno_library" => browser::list(&root, v, fetch),
         "suno_import" => {
@@ -358,8 +384,9 @@ mod tests {
                 Ok(json!({"status":"requires_credit"}))
             })
             .unwrap();
-            let jobs::ResultData::Failed(reason) = result else { panic!("unexpected preparation") };
+            let jobs::ResultData::Blocked(code, reason) = result else { panic!("unexpected preparation") };
             assert_eq!(reason.contains("credit"), fmt != Some("wav"));
+            assert_eq!(code, if fmt == Some("wav") { "format_unavailable" } else { "audio_locked" });
             assert_eq!(json!(formats), fmt.map_or_else(|| json!(["wav", "mp3"]), |f| json!([f])));
         }
     }

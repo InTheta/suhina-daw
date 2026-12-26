@@ -11,6 +11,23 @@ pub(super) fn action(ui: &mut Ui, label: &str, disabled: Option<&str>) -> bool {
     response.clicked()
 }
 
+fn upload_waveform(ui: &mut Ui, peaks: &[Value]) {
+    if peaks.is_empty() || peaks.len() > 512 {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.), 38.), egui::Sense::hover());
+    let max = peaks.iter().filter_map(Value::as_f64).fold(0.0001, f64::max);
+    let bars = peaks.len().min((rect.width() / 2.).max(1.) as usize);
+    let painter = ui.painter_at(rect);
+    for i in 0..bars {
+        let bin = &peaks[i * peaks.len() / bars..(i + 1) * peaks.len() / bars];
+        let peak = bin.iter().filter_map(Value::as_f64).fold(0., f64::max);
+        let height = (peak / max) as f32 * rect.height() * 0.48;
+        let x = rect.left() + (i as f32 + 0.5) * rect.width() / bars as f32;
+        painter.vline(x, rect.center().y - height..=rect.center().y + height, egui::Stroke::new(1.4, accent_ink()));
+    }
+}
+
 fn stage(job: &Value) -> &str {
     match job["state"].as_str() {
         Some("draft") => "Review draft",
@@ -46,6 +63,7 @@ impl Studio {
     pub(in crate::app) fn job_panel(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().id_salt("generation-jobs").auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6., 5.);
+            self.connection_summary(ui);
             let busy = self.jobs.busy();
             let state = self.jobs.current.as_ref().and_then(|v| v["state"].as_str());
             let locked = busy || matches!(state, Some("running" | "unknown"));
@@ -184,13 +202,20 @@ impl Studio {
         if let Some(model) = job["model"].as_str() {
             ui.small(model);
         }
+        if let Some(seconds) = job["duration_seconds"].as_f64() {
+            ui.small(format!("{seconds:.2} s · verified audio"));
+        }
         if let Some(seconds) = job["duration_s"].as_f64() {
             ui.small(format!("{seconds} s · quoted duration"));
         }
         if let Some(audio) = job["audio_id"].as_str() {
-            ui.label(format!("Source · {audio}"));
+            let name = job["names"]["audio_id"].as_str().unwrap_or(audio);
+            ui.label(format!("Source · {name}")).on_hover_text(audio);
         }
         if let Some(path) = job["upload_path"].as_str() {
+            if let Some(peaks) = job["waveform"].as_array() {
+                upload_waveform(ui, peaks);
+            }
             ui.label(format!("File · {path}"));
             if let Some(bytes) = job["upload_bytes"].as_u64() {
                 ui.small(format!("{bytes} bytes"));
@@ -206,11 +231,16 @@ impl Studio {
             && let Some(settings) = job["suno"].as_object()
         {
             for (key, value) in settings {
-                ui.small(format!(
-                    "{} · {}",
-                    key.replace('_', " "),
-                    value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())
-                ));
+                let label = key.replace('_', " ");
+                if let Some(name) = job["names"][key.as_str()].as_str() {
+                    ui.small(format!("{} · {name}", label.trim_end_matches(" ids").trim_end_matches(" id")))
+                        .on_hover_text(value.to_string());
+                } else {
+                    ui.small(format!(
+                        "{label} · {}",
+                        value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())
+                    ));
+                }
             }
         }
         if let Some(destination) = job["destination"].as_str() {

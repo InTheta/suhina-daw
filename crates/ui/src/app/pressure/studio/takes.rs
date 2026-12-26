@@ -6,6 +6,7 @@
 use super::*;
 
 mod browser;
+mod placement;
 mod remote;
 pub(super) use browser::Library;
 

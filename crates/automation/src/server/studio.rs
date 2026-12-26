@@ -125,8 +125,15 @@ pub(super) fn commands() -> Vec<Value> {
         ),
         ("studio.stop", "Stop Studio cue playback.", "transport", json!({}), json!([])),
         (
+            "studio.placement",
+            "Preview the selected lanes, timing and meter. Use start (quarter notes), playhead true or one-based bar and beat in the current meter. Pass the returned placement.start to studio.import to lock that position.",
+            "read",
+            json!({}),
+            json!([]),
+        ),
+        (
             "studio.import",
-            "Start one checked import with warp off at start in beats (default 0). Read studio.state to confirm completion.",
+            "Start one checked import with warp off at start (quarter notes, default 0), playhead true or one-based bar and beat. Read studio.state to confirm completion.",
             "edit",
             json!({"review":{"type":"string","description":"Current review token from studio.state"},"start":{"type":"number","minimum":0,"maximum":10000000}}),
             json!(["review"]),
@@ -135,6 +142,16 @@ pub(super) fn commands() -> Vec<Value> {
     ] {
         let mut params =
             json!({"type":"object","additionalProperties":false,"properties":properties,"required":required});
+        if matches!(id, "studio.placement" | "studio.import") {
+            let props = &mut params["properties"];
+            props["start"] = json!({"type":"number","minimum":0,"maximum":10000000});
+            props["playhead"] = json!({"const":true});
+            props["bar"] = json!({"type":"integer","minimum":1,"maximum":40000001});
+            props["beat"] = json!({"type":"number","minimum":1,"exclusiveMaximum":100});
+            let n = usize::from(id == "studio.import");
+            params["oneOf"] = json!([{"maxProperties":n},{"required":["start"],"maxProperties":n+1},
+                {"required":["playhead"],"maxProperties":n+1},{"required":["bar","beat"],"maxProperties":n+2}]);
+        }
         if id == "studio.latencyPropose" {
             params["oneOf"] = json!([{"required":["profile"],"maxProperties":1},{"required":["sampleRate","bufferFrames"],"not":{"required":["profile"]}}]);
         }
@@ -220,10 +237,20 @@ fn valid(id: &str, p: &Value) -> bool {
                 && (single || (fields.len() == 2 && p["seconds"].as_f64().is_some_and(|v| v.is_finite() && v >= 0.)))
         }
         "studio.waveform" => single && token(&p["file"], 16),
-        "studio.import" => {
-            token(&p["review"], 32)
-                && (single
-                    || (fields.len() == 2 && p["start"].as_f64().is_some_and(|s| (0.0..=10_000_000.).contains(&s))))
+        "studio.import" | "studio.placement" => {
+            let import = id == "studio.import";
+            if (import && !token(&p["review"], 32)) || (!import && fields.contains_key("review")) {
+                return false;
+            }
+            match fields.len().saturating_sub(usize::from(import)) {
+                0 => true,
+                1 => p["playhead"] == true || p["start"].as_f64().is_some_and(|s| (0.0..=10_000_000.).contains(&s)),
+                2 => {
+                    p["bar"].as_u64().is_some_and(|b| (1..=40_000_001).contains(&b))
+                        && p["beat"].as_f64().is_some_and(|b| (1.0..100.).contains(&b))
+                }
+                _ => false,
+            }
         }
         id if generation::handles(id) => generation::valid(id, p),
         id if id.starts_with("studio.master") => master::valid(id, p),
@@ -272,6 +299,27 @@ pub(super) fn dispatch(host: &mut dyn StudioHost, p: RunParams) -> Result<Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn placement_and_import_reject_mixed_coordinates() {
+        for mut p in [json!({}), json!({"start":0.25}), json!({"playhead":true}), json!({"bar":3,"beat":1.5})] {
+            assert!(valid("studio.placement", &p));
+            p["review"] = json!("a".repeat(32));
+            assert!(valid("studio.import", &p));
+            assert!(!valid("studio.placement", &p));
+        }
+        for mut p in [
+            json!({"bar":0,"beat":1}),
+            json!({"start":1,"playhead":true}),
+            json!({"bar":1}),
+            json!({"playhead":false}),
+            json!({"path":"file"}),
+        ] {
+            assert!(!valid("studio.placement", &p));
+            p["review"] = json!("a".repeat(32));
+            assert!(!valid("studio.import", &p));
+        }
+    }
+
     #[test]
     fn reviewed_media_accepts_only_the_documented_fields() {
         assert!(valid("studio.demoOpen", &json!({})));
