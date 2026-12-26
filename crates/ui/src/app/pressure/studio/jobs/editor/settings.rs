@@ -253,17 +253,22 @@ impl Editor {
         }
         if op.is_empty() && !self.custom {
             field(ui, v, "description", "Description", 3);
-            ui.small("Reference song IDs · up to 10, comma separated");
-            let reference = text_input(
-                ui,
-                egui::TextEdit::singleline(&mut self.references).desired_width(ui.available_width()).char_limit(1299),
-            );
-            reference.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Reference song IDs")
+            let refs = egui::CollapsingHeader::new("Reference songs").default_open(!self.references.is_empty());
+            refs.show(ui, |ui| {
+                ui.small("Use Create from this in the Suno browser or paste up to 10 IDs.");
+                let reference = text_input(
+                    ui,
+                    egui::TextEdit::singleline(&mut self.references)
+                        .desired_width(ui.available_width())
+                        .char_limit(1299),
+                );
+                reference.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Reference song IDs")
+                });
+                if reference.changed() {
+                    self.source_name.clear();
+                }
             });
-            if reference.changed() {
-                self.source_name.clear();
-            }
         } else {
             field(ui, v, "title", "Title", 1);
             if v["instrumental"] != true || v["lyrics"].is_string() {
@@ -325,31 +330,57 @@ impl Studio {
         let editor = &mut self.jobs.editor;
         let mut changed = false;
         let mut check = false;
+        let remix = matches!(editor.operation.as_str(), "cover" | "extend" | "mashup" | "split");
+        let group = if remix { "remix" } else { editor.operation.as_str() };
+        let mut pick = None;
         ui.horizontal_wrapped(|ui| {
-            for (label, op) in [
-                ("Simple", ""),
-                ("Custom", ""),
-                ("Cover", "cover"),
-                ("Extend", "extend"),
-                ("Mashup", "mashup"),
-                ("Split stems", "split"),
+            for (label, key) in [
+                ("Song", ""),
+                ("Remix", "remix"),
                 ("Upload audio", "upload"),
-                ("Sounds", "sounds"),
                 ("Speech", "speech"),
+                ("Sounds", "sounds"),
                 ("Video", "video"),
             ] {
-                let active = editor.operation == op && (!op.is_empty() || editor.custom == (label == "Custom"));
-                let tab = choice_word(ui, label, label, active);
+                let tab = choice_word(ui, label, label, group == key);
                 show_focus(ui, &tab);
-                if tab.clicked() && !active {
-                    editor.switch(op);
-                    if op.is_empty() {
-                        editor.custom = label == "Custom";
-                    }
-                    changed = true;
+                if tab.clicked() && group != key {
+                    pick = Some(if key == "remix" {
+                        if editor.references.split(',').filter(|s| !s.trim().is_empty()).count() >= 2 {
+                            "mashup"
+                        } else {
+                            "cover"
+                        }
+                    } else {
+                        key
+                    });
                 }
             }
         });
+        let modes: &[(&str, &str)] = match group {
+            "" => &[("Simple", ""), ("Custom", "")],
+            "remix" => &[("Cover", "cover"), ("Extend", "extend"), ("Mashup", "mashup"), ("Split stems", "split")],
+            _ => &[],
+        };
+        if !modes.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for &(label, op) in modes {
+                    let active = editor.operation == op && (!op.is_empty() || editor.custom == (label == "Custom"));
+                    let tab = choice_word(ui, label, label, active);
+                    show_focus(ui, &tab);
+                    if tab.clicked() && !active {
+                        pick = Some(op);
+                        if op.is_empty() {
+                            editor.custom = label == "Custom";
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(op) = pick {
+            editor.switch(op);
+            changed = true;
+        }
         if changed {
             self.jobs.picker = Value::Null;
         }

@@ -3,7 +3,7 @@
 //! Full Studio workspaces. All project edits use the session command surface.
 use super::*;
 use crate::kit::{
-    controls::{button_if, check_box, choice_word},
+    controls::{button, button_if, check_box, choice_word},
     widgets::text_input,
 };
 use suhina_engine::model::TrackId;
@@ -135,9 +135,31 @@ impl Workspace {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
     }
+    fn draft_level(&mut self, track: u32) {
+        self.goal = format!(
+            "Lower track ID {track} by 1 dB relative to its current level. Verify the new level. Leave everything else unchanged."
+        );
+        self.consent = false;
+    }
+
     fn control(&mut self, ui: &mut Ui, s: &mut Session, id: Option<u32>, name: &str, ready: bool) {
-        ui.heading("Live control");
-        ui.label("Describe an edit to this project. Cancel stops new work and keeps completed edits.");
+        section_heading(ui, "Edit with an agent");
+        ui.small("Write a request or start with a track below. Nothing runs until you approve.");
+        if self.goal.trim().is_empty() && self.task.is_none() {
+            ui.horizontal_wrapped(|ui| {
+                for track in live_rows::tracks(s.project()).filter(|t| !t.mute && t.db > -149.).take(4) {
+                    let title: String = track.name.chars().take(21).collect();
+                    ui.push_id(track.id.0, |ui| {
+                        let b = button(ui, &format!("−1 dB · {title}"))
+                            .on_hover_text("Draft a level change for this track");
+                        show_focus(ui, &b);
+                        if b.clicked() {
+                            self.draft_level(track.id.0);
+                        }
+                    });
+                }
+            });
+        }
         if text_input(
             ui,
             egui::TextEdit::multiline(&mut self.goal)
@@ -150,7 +172,10 @@ impl Workspace {
         {
             self.consent = false;
         }
-        ui.small("Shares request, track names, levels, device names and clip timing. Up to 12 edits to mixer, track names, clip enable, built-in effects and transport. Uses your plan or credits.");
+        ui.small(format!(
+            "{name} receives the request, track and device names, levels and clip timing. Uses your plan or credits."
+        ));
+        ui.small("Up to 12 edits. Cancelling stops future edits and keeps completed ones.");
         if check_box(ui, "Allow this task", self.consent).clicked() {
             self.consent = !self.consent;
         }
@@ -185,7 +210,7 @@ impl Workspace {
         self.task_panel(ui, id.map(|tab| (tab, s.studio_identity())));
     }
     fn chain(&mut self, ui: &mut Ui, s: &mut Session, studio: &mut studio::Studio) {
-        ui.heading("Signal chain");
+        section_heading(ui, "Signal chain");
         let Some(main) = s.project().main_channel() else { return };
         if main.devices.is_empty() {
             ui.label("Choose a processor to add it to Main.");
@@ -215,16 +240,23 @@ impl Workspace {
     }
     fn parameters(&mut self, ui: &mut Ui, s: &mut Session, studio: &mut studio::Studio) {
         let index = self.selected;
-        ui.heading("Parameters");
+        section_heading(ui, "Parameters");
         live_rows::show_parameters(ui, s, index, studio);
     }
+}
+fn section_heading(ui: &mut Ui, title: &str) {
+    ui.horizontal_wrapped(|ui| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(3., 15.), egui::Sense::hover());
+        ui.painter().rect_filled(r, 1., crate::kit::element::accent_ink());
+        ui.strong(title);
+    });
 }
 fn meter(ui: &mut Ui, fraction: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(8.), 6.), egui::Sense::hover());
     ui.painter().rect_filled(rect, 2., ui.visuals().extreme_bg_color);
     let mut active = rect;
     active.max.x = rect.min.x + rect.width() * fraction.clamp(0., 1.);
-    ui.painter().rect_filled(active, 2., ui.visuals().selection.bg_fill);
+    ui.painter().rect_filled(active, 2., crate::kit::element::accent_ink());
 }
 mod transport;
 use transport::strip;
@@ -572,7 +604,7 @@ impl Engineer {
                 ui.small("Original music · CC0 · synthesized locally");
             }
             (View::Agents, 0) => {
-                ui.heading("Agent connection");
+                section_heading(ui, "Agent connection");
                 self.workspace.connection_panel(ui, s, id);
                 let before = self.provider;
                 self.providers(ui);
@@ -586,10 +618,12 @@ impl Engineer {
                 w.control(ui, s, id, name, ready);
             }
             (View::Agents, 1) => {
-                ui.heading("Project tracks");
+                section_heading(ui, "Project tracks");
                 egui::ScrollArea::vertical().id_salt("studio-tracks").show(ui, |ui| {
                     for track in live_rows::tracks(s.project()) {
-                        ui.strong(format!("{}   {}", track.id.0, track.name));
+                        ui.strong(&track.name);
+                        meter(ui, ((track.db + 60.) / 66.) as f32);
+                        ui.small(format!("Track {} · Fader level", track.id.0));
                         ui.small(format!(
                             "{:.1} dB   /   {} clips   {} {}",
                             track.db,
@@ -602,7 +636,7 @@ impl Engineer {
                 });
             }
             (View::Agents, 2) => {
-                ui.heading("Mix review");
+                section_heading(ui, "Mix review");
                 changed |= self.mix_review(ui, s, self.identity, false);
             }
             (View::Mastering, 0) => {
@@ -616,7 +650,7 @@ impl Engineer {
             }
             (View::Mastering, 2) => {
                 changed |= self.assistant.panel(ui, s, &mut self.master);
-                ui.heading("Plug-in library");
+                section_heading(ui, "Plug-in library");
                 self.health.draw(ui);
                 self.studio.hosted(ui, TrackId::MAIN.0);
             }
@@ -630,6 +664,14 @@ impl Engineer {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn track_shortcuts_only_draft_and_reset_permission() {
+        let mut w = Workspace { consent: true, ..Default::default() };
+        w.draft_level(42);
+        assert!(!w.consent && w.task.is_none());
+        assert!(w.goal.contains("ID 42"));
+    }
 
     #[test]
     fn panes_reflow_without_overlap_on_both_sides_of_each_breakpoint() {

@@ -27,7 +27,7 @@ pub(super) fn commands() -> Vec<Value> {
         }
     }}});
     [
-        ("studio.masterContext","Read Main devices, measurement and proposal review state.","read",json!({}),json!([])),
+        ("studio.masterContext","Read Main devices, measurements and proposal state. Only review_summary is intended for sharing. It is available during a revealed A/B preview.","read",json!({}),json!([])),
         ("studio.masterCapture","Measure the active project for a mastering review. Check studio.masterContext for results.","change",json!({}),json!([])),
         ("studio.masterSuggest","Request a proposed Main chain from the chosen provider. This may use plan credits. Review before applying.","change",suggest,json!(["provider","goal"])),
         ("studio.masterPropose","Stage up to eight Main changes for review. Supply actual parameter values.","change",propose,json!(["changes"])),

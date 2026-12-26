@@ -336,12 +336,28 @@ Verify the active project and enter Mastering with `studio.workspace` and
   `{"reset":true}` alone to unload. Matching and trim affect monitoring only.
   The system's default stereo output is independent of the arrangement driver.
 
+## Native workflow shortcuts
+
+Choose Song for Simple or Custom writing, or Remix for Cover, Extend, Mashup
+and Split stems. The agent track buttons fill in a one-decibel adjustment
+using a project track ID. The request remains editable and requires fresh
+approval. The native Takes start beat is zero-based, supports fractional
+beats and resets on a project change. An attached client passes its own
+explicit `start` to `studio.import`. Omitting it still selects beat zero.
+
 ## Agent-proposed Main changes
 
 Use an approved attached client, the verified active project and the
 Mastering workspace. Call each command separately. After any asynchronous
 operation, poll `studio.masterContext` until pending is false. Inspect state
 and error before continuing.
+
+During a ready, revealed proposal compare the numeric `review_summary` in
+`studio.masterContext` or the demo status with the text under Share review.
+Only that field is designed for copying. It omits names, paths, comments,
+raw parameter IDs and approval tokens. It is absent or null while blind,
+after dismissal or when measurements are incomplete. It describes the
+preview, not an applied change or an export.
 
 1. `studio.masterCapture` measures the arrangement. Inspect metrics, chain,
    enabled states, limiter warnings, parameter IDs, values and ranges.

@@ -4541,8 +4541,13 @@ impl App {
                 };
             }
             if let Some((items, stamps)) = studio.take_import.take() {
+                let beat = studio.insert_beat;
                 self.stop_studio_cue();
-                self.import_pressure_take(&items, stamps);
+                if beat == 0. {
+                    self.import_pressure_take(&items, stamps);
+                } else {
+                    self.import_pressure_at(&items, stamps, beat);
+                }
             } else if let Some(items) = studio.add.take() {
                 self.stop_studio_cue();
                 self.add_pressure_stems(&items);
