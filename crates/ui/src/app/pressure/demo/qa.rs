@@ -135,6 +135,12 @@ fn exercise(dir: &Path) -> PathBuf {
     let discarded = control(&mut app, "discard", &first).unwrap();
     assert_eq!(discarded["state"], "discarded");
     assert!(discarded["comparison"].is_null());
+    let history = command(&mut app, "studio.masterHistory", json!({})).unwrap();
+    let first_report = &history["reviews"][0];
+    assert_eq!(first_report["outcome"], "discarded");
+    assert!(first_report["text"].as_str().unwrap().contains("Measured alignment"));
+    assert_ne!(first_report["id"], first);
+    assert!(app.studio_command(Some(original), "studio.masterExport", &json!({"id":first_report["id"]})).is_err());
     assert_eq!(app.session().unwrap().project(), &before);
     assert_eq!(app.session().unwrap().undo_steps().0, undo);
 
@@ -144,6 +150,9 @@ fn exercise(dir: &Path) -> PathBuf {
     let blind = control(&mut app, "blind", &second).unwrap();
     assert_eq!(blind["comparison"]["blind"], true);
     assert!(blind["comparison"].get("sources").is_none());
+    assert!(command(&mut app, "studio.masterHistory", json!({})).is_err());
+    assert!(command(&mut app, "studio.masterExport", json!({"id":first_report["id"]})).is_err());
+    assert!(command(&mut app, "studio.masterAccept", json!({"review":second})).is_err());
     assert!(control(&mut app, "apply", &second).is_err());
     let revealed = control(&mut app, "reveal", &second).unwrap();
     assert_eq!(revealed["comparison"]["blind"], false);
@@ -159,6 +168,17 @@ fn exercise(dir: &Path) -> PathBuf {
     let undone = control(&mut app, "undo", &accepted["review"]).unwrap();
     assert_eq!(undone["state"], "undone");
     assert_eq!(undone["canUndo"], false);
+    let history = command(&mut app, "studio.masterHistory", json!({})).unwrap();
+    let entries = history["reviews"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(&entries[2], first_report);
+    assert_eq!(entries[0]["outcome"], "undone");
+    assert_eq!(entries[1]["outcome"], "accepted");
+    assert_ne!(entries[0]["id"], entries[1]["id"]);
+    assert_eq!(
+        entries[0]["text"].as_str().unwrap().lines().skip(1).collect::<Vec<_>>(),
+        entries[1]["text"].as_str().unwrap().lines().skip(1).collect::<Vec<_>>()
+    );
     assert!(control(&mut app, "undo", &second).is_err());
     let session = app.session().unwrap();
     assert_eq!(session.undo_steps().0, undo);
@@ -204,6 +224,7 @@ fn offline_demo_two_profiles() {
     let (pool, warnings) = suhina_media::load_project_audio(reopened.project(), &moved);
     assert!(warnings.is_empty(), "{warnings:?}");
     reopened.set_audio(pool);
+    assert_eq!(reopened.master_reviews().len(), 0);
     check_stems(&reopened);
     drop(reopened);
     let fresh = Profile::new();

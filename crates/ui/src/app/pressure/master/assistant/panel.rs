@@ -7,6 +7,8 @@ impl Assistant {
     pub(in crate::app::pressure) fn panel(&mut self, ui: &mut Ui, s: &mut Session, deck: &mut Master) -> bool {
         self.poll(s, deck);
         ui.heading("Mastering assistant");
+        self.history_panel(ui, s, deck);
+        self.validation.show(ui, blocked(s));
         ui.small("Measure the current arrangement. Review every change before applying it.");
         let mut action = None;
         if self.pending.is_some() {
@@ -166,7 +168,7 @@ impl Assistant {
                 if self.phase == "staged" && button_if(ui, "Prepare A/B", !blocked(s)).clicked() {
                     action = Some(("studio.masterAudition", params.clone()));
                 }
-                if self.phase == "ready" && button_if(ui, "Apply to Main", !blocked(s)).clicked() {
+                if self.phase == "ready" && button_if(ui, "Apply to Main", !blocked(s) && !deck.blind).clicked() {
                     action = Some(("studio.masterAccept", params.clone()));
                 }
                 if button(ui, "Discard").clicked() {

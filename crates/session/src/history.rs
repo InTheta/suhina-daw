@@ -79,6 +79,7 @@ pub(crate) fn apply_disk_changes(changes: &[DiskChange], after: bool) -> Result<
 
 /// One undo step: the project and the outside files before an edit.
 pub(crate) struct Step {
+    pub(crate) review: Option<crate::master::Record>,
     pub(crate) project: Project,
     pub(crate) disk: Vec<DiskChange>,
 }
@@ -86,6 +87,7 @@ pub(crate) struct Step {
 /// The steps a session can go back and forward through, and how they were made.
 #[derive(Default)]
 pub(crate) struct History {
+    pub(crate) reviews: crate::master::Reviews,
     /// Counts changes to the project (edits, undo, redo), and the count when it was last saved.
     pub(crate) changes: u64,
     pub(crate) saved_at: u64,

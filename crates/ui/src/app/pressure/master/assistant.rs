@@ -5,8 +5,11 @@
 use super::*;
 use suhina_session::{ExportData, MasterPlan};
 mod demo;
+mod export;
+mod history;
 mod panel;
 mod summary;
+mod validation;
 
 fn token() -> Result<String, String> {
     let mut b = [0; 16];
@@ -79,6 +82,10 @@ enum Outcome {
 #[derive(Default)]
 pub(in crate::app::pressure) struct Assistant {
     demo: demo::Review,
+    latency: Value,
+    record_key: u128,
+    validation: validation::Validation,
+    export_notice: Option<(u64, String)>,
     revision: Option<(u64, u64)>,
     plan: Option<MasterPlan>,
     ticket: String,
@@ -129,6 +136,10 @@ impl Assistant {
     }
     fn stage(&mut self, s: &mut Session, changes: &Value) -> Result<(), String> {
         let plan = s.master_plan(changes)?;
+        let mut key = [0; 16];
+        getrandom::fill(&mut key).map_err(|_| "Cannot allocate review ID")?;
+        self.record_key = u128::from_be_bytes(key);
+        self.latency = super::latency(s);
         self.ticket = token()?;
         self.plan = Some(plan);
         self.phase = "staged";
@@ -137,6 +148,7 @@ impl Assistant {
     }
     pub(in crate::app::pressure) fn poll(&mut self, s: &mut Session, deck: &mut Master) {
         if self.revision.is_some_and(|r| r != Self::revision(s)) || self.plan.as_ref().is_some_and(|p| !p.valid(s)) {
+            self.dismiss_record(s, deck, true);
             self.clear(deck, "stale");
             self.metrics = Value::Null;
             self.revision = None;
@@ -207,6 +219,12 @@ impl Assistant {
         p: &Value,
     ) -> Result<Value, String> {
         self.poll(s, deck);
+        if matches!(id, "studio.masterValidate" | "studio.masterValidation") {
+            return self.validation.request(id == "studio.masterValidate", blocked(s));
+        }
+        if matches!(id, "studio.masterHistory" | "studio.masterExport") {
+            return self.history_command(s, deck, id, p);
+        }
         if id == "studio.masterContext" {
             return Ok(self.state(s, deck));
         }
@@ -264,14 +282,21 @@ impl Assistant {
                 if self.phase != "ready" || self.previous.is_none() {
                     return Err("Audition the proposed chain first".into());
                 }
+                if deck.blind {
+                    return Err("Reveal the comparison before applying it".into());
+                }
+                let text = self.record_text(deck, "accepted").ok_or("Missing review measurements")?;
                 let plan = self.plan.take().ok_or("No proposal")?;
-                let result = plan.apply(s);
+                let result = plan.apply_reviewed(s, self.record_key, text);
                 self.clear(deck, if result.is_ok() { "accepted" } else { "stale" });
                 self.metrics = Value::Null;
                 self.revision = None;
                 result?;
             }
-            "studio.masterDiscard" => self.clear(deck, "discarded"),
+            "studio.masterDiscard" => {
+                self.dismiss_record(s, deck, false);
+                self.clear(deck, "discarded");
+            }
             _ => return Err("Unknown proposal action".into()),
         }
         Ok(self.state(s, deck))
@@ -314,6 +339,13 @@ mod tests {
         s.execute("device.add", &json!({"track":"main","id":"utility"})).unwrap();
         a.poll(&mut s, &mut deck);
         assert_eq!(a.phase, "stale");
+        let rows = a.command(&mut s, &mut deck, "studio.masterHistory", &json!({})).unwrap();
+        assert_eq!(rows["reviews"][0]["outcome"], "stale");
+        assert_eq!(s.master_reviews().len(), 1);
+        let mut other = Session::new(suhina_session::blank_project());
+        assert!(
+            a.command(&mut other, &mut deck, "studio.masterExport", &json!({"id":rows["reviews"][0]["id"]})).is_err()
+        );
         assert!(a.metrics.is_null() && a.plan.is_none() && a.pending.is_none());
         assert!(a.command(&mut s, &mut deck, "studio.masterAccept", &ticket).is_err());
         assert_eq!(s.project().main_channel().unwrap().devices.len(), 1);

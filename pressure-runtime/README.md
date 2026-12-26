@@ -354,7 +354,7 @@ and error before continuing.
 
 During a ready, revealed proposal compare the numeric `review_summary` in
 `studio.masterContext` or the demo status with the text under Share review.
-Only that field is designed for copying. It omits names, paths, comments,
+Only copy that preview or an individual history report. Both omit user names, paths, comments,
 raw parameter IDs and approval tokens. It is absent or null while blind,
 after dismissal or when measurements are incomplete. It describes the
 preview, not an applied change or an export.
@@ -377,6 +377,46 @@ preview, not an applied change or an export.
    review token. Accept only a reviewed preview with explicit authorization.
    Verify Main with `studio.masterChain`. A single `edit.undo` restores the
    previous chain. After interruption, read state before any further write.
+
+### Check the meters
+
+Stop playback and recording. Under Mastering → Meter validation choose
+**Check meters**. The same operation is available through MCP with
+`studio.masterValidate` and empty parameters. Poll `studio.masterValidation`
+with empty parameters until pending clears. Inspect state, completed, total
+and fixtures. Per metric, delta is the measured value minus the reference.
+A partial run cannot pass. The test uses synthetic audio in a worker thread.
+It does not play sound, read session audio, contact a provider or start FFmpeg.
+
+The built-in check uses frozen FFmpeg 8.1.1 readings. For the independent
+comparison, tolerances and the full-band noise limitation, see the
+[meter validation report](meter-validation.md). These results describe
+this fixture set only. Recheck final delivery files with an independent meter.
+
+### Review history and local text export
+
+In Mastering, expand **Review history** after applying or discarding a proposal.
+Open a row to read exactly what **Copy text** or **Export text** will share.
+The editor keeps the last 32 events in the open session. Switching tabs keeps
+each history separate. Closing the project clears its history. Export the
+reports you want to keep. An undo or redo appends a new event only when the
+reviewed edit itself moves between the undo and redo stacks.
+
+1. Call `studio.masterHistory` with `{}` on the verified active tab. Read
+   `reviews` newest first. Each row contains an opaque id, unix_seconds,
+   outcome and text. Outcomes are accepted, discarded, stale, undone or redone.
+   IDs are distinct from proposal approval tokens.
+2. Inspect the row text before sharing. It includes the two renders when
+   available, monitor gain including trim, measured alignment, live DSP delay
+   at staging when known and parameter changes. Hosted controls use Main slot
+   and the position in the eligible parameter list, in normalized units.
+   A staged discard may have no rendered comparison.
+3. Call `studio.masterExport` once with `{"id":"<selected history id>"}`.
+   The reply gives the filename in `Music/Pressure/Reviews` under the home
+   folder. This writes only the displayed UTF-8 text. Existing files are
+   never replaced. No client path, custom text or approval token is accepted.
+   If interrupted, check the folder first. Reveal a blind comparison before
+   reading history, exporting or applying a proposal.
 
 No proposal data is added to the project file. The reviewed native devices
 and supported plug-in parameters use the standard Suhina session model.

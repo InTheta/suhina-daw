@@ -112,6 +112,10 @@ impl App {
             let mut reply = if matches!(
                 id,
                 "studio.masterContext"
+                    | "studio.masterValidate"
+                    | "studio.masterValidation"
+                    | "studio.masterHistory"
+                    | "studio.masterExport"
                     | "studio.masterCapture"
                     | "studio.masterSuggest"
                     | "studio.masterPropose"

@@ -17,15 +17,54 @@ fn check(samples: &[[f32; 2]], rate: u32) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
 pub(super) fn measure(samples: &[[f32; 2]], rate: u32) -> Result<Value, String> {
     scan(samples, rate, &mut Vec::new())
+}
+
+// Use the same 100 ms spacing as the displayed short-term history. Taking
+// only one reading per second undersamples transitions at the LRA gates.
+fn loudness_range(trace: &[Option<f64>]) -> Option<f64> {
+    let mut levels: Vec<_> = trace.iter().flatten().copied().filter(|v| *v >= -70.).collect();
+    if levels.is_empty() {
+        return None;
+    }
+    // Average in power, then apply the relative gate 20 LU below that mean.
+    let mean = levels.iter().map(|db| 10_f64.powf(db / 10.)).sum::<f64>() / levels.len() as f64;
+    let gate = 10. * mean.log10() - 20.;
+    levels.retain(|v| *v >= gate);
+    levels.sort_unstable_by(f64::total_cmp);
+    // Nearest rank is one-based.
+    let percentile = |p: f64| levels.get(((p * levels.len() as f64).ceil() as usize).checked_sub(1)?);
+    Some(percentile(0.95)? - percentile(0.10)?)
+}
+
+// Keep the meter's true peak as a floor. A longer interpolation filter can
+// expose additional overs near Nyquist. This second, offline pass keeps its
+// history across chunks and uses the same fixed buffers for both channels.
+fn protected_peak(samples: &[[f32; 2]], rate: u32, mut peak: f64) -> f64 {
+    const BLOCK: usize = 2048;
+    let mut input = [0.; BLOCK];
+    let mut output = vec![0.; BLOCK * 4];
+    for channel in 0..2 {
+        let mut resampler = suhina_dsp::Resampler::new(f64::from(rate), f64::from(rate) * 4.);
+        for block in samples.chunks(BLOCK) {
+            for (value, sample) in input.iter_mut().zip(block) {
+                *value = f64::from(sample[channel]);
+            }
+            let n = resampler.process(&input[..block.len()], &mut output);
+            peak = output[..n].iter().fold(peak, |p, v| p.max(v.abs()));
+        }
+        let n = resampler.flush(&mut output);
+        peak = output[..n].iter().fold(peak, |p, v| p.max(v.abs()));
+    }
+    peak
 }
 
 pub(super) fn scan(samples: &[[f32; 2]], rate: u32, trace: &mut Vec<Option<f64>>) -> Result<Value, String> {
     check(samples, rate)?;
     let error = |e: ebur128::Error| format!("Loudness meter: {e}");
-    let mut meter = EbuR128::new(2, rate, Mode::I | Mode::LRA | Mode::TRUE_PEAK).map_err(error)?;
+    let mut meter = EbuR128::new(2, rate, Mode::I | Mode::S | Mode::TRUE_PEAK).map_err(error)?;
+    let start = trace.len();
     let mut count = 0;
     for frames in samples.chunks(rate as usize / 10) {
         meter.add_frames_f32(frames.as_flattened()).map_err(error)?;
@@ -37,15 +76,18 @@ pub(super) fn scan(samples: &[[f32; 2]], rate: u32, trace: &mut Vec<Option<f64>>
     let global = meter.loudness_global().map_err(error)?;
     let integrated = (samples.len() >= (rate as usize * 2).div_ceil(5) && global.is_finite()).then_some(global);
     let short = meter.loudness_shortterm().map_err(error)?;
-    let range = meter.loudness_range().map_err(error)?;
+    // A partial last hop contributes to the final short-term readout only.
+    let complete = samples.len() / (rate as usize / 10);
+    let range = loudness_range(&trace[start..start + complete]);
     // Drain the interpolation filter after taking the loudness readings so
     // padding cannot change the final three-second window or either gate.
     meter.add_frames_f32(&[0.; 128]).map_err(error)?;
     let peak = meter.true_peak(0).map_err(error)?.max(meter.true_peak(1).map_err(error)?);
+    let peak = protected_peak(samples, rate, peak);
     Ok(json!({
         "integrated_lufs": integrated,
         "short_term_lufs": (short_window && short.is_finite()).then_some(short),
-        "lra_lu": (short_window && integrated.is_some() && range.is_finite()).then_some(range),
+        "lra_lu": integrated.and(range),
         "true_peak_dbtp": (peak.is_finite() && peak>0.).then(||20.*peak.log10())
     }))
 }
@@ -215,3 +257,5 @@ mod tests {
         assert_eq!(align(&a, &b, 16000).unwrap(), 111);
     }
 }
+
+pub(super) mod reference;
